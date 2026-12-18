@@ -1,0 +1,21 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140" viewBox="0 0 140 140">
+  <defs>
+    <linearGradient id="enamel" x1="0" y1="0" x2="0.65" y2="1">
+      <stop stop-color="#FFE85F"/>
+      <stop offset=".55" stop-color="#FFD629"/>
+      <stop offset="1" stop-color="#FFB719"/>
+    </linearGradient>
+    <linearGradient id="bevel" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FF9508"/>
+      <stop offset="1" stop-color="#DB4608"/>
+    </linearGradient>
+  </defs>
+  <path d="M59 12Q70 1 81 12L130 61Q141 73 130 85L81 134Q70 145 59 134L10 85Q-1 73 10 61Z" fill="url(#bevel)"/>
+  <path d="M59 8Q70-3 81 8L130 57Q141 68 130 79L81 128Q70 139 59 128L10 79Q-1 68 10 57Z" fill="url(#enamel)"/>
+  <path d="M59 8Q70-3 81 8L130 57Q135 62 135 67Q134 64 128 59L79 11Q70 2 61 11L12 59Q6 64 5 67Q5 62 10 57Z" fill="#FFE85F"/>
+  <path d="M62 44a8 8 0 0 1 16 0l-2 26a6 6 0 0 1-12 0Z" fill="#112D60"/>
+  <circle cx="70" cy="89" r="7" fill="#112D60"/>
+</svg>

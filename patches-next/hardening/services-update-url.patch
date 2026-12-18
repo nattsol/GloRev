@@ -1,0 +1,85 @@
+Subject: [hardening] Configurable update URL
+
+What: Adds the configure variable MOZ_APPUPDATE_URL (only with --enable-updater,
+  must be https). When set, application.ini's [AppUpdate] URL is that value
+  instead of Mozilla's https://aus5.mozilla.org/update/6/... template. The value
+  may use the update service's %VARIABLES% (for example %BUILD_TARGET% and
+  %CHANNEL%), so a static file host can serve one update.xml per target and
+  channel.
+Why an old macOS needs it: it does not. Mozilla's update server serves only
+  Mozilla's builds; ours are served from the project's own release host.
+OS versions: all.
+Origin: ours. Upstream has no option for this; MOZ_APPUPDATE_HOST exists in
+  build/moz.build but nothing sets it, and its path layout needs a dynamic server.
+Security-relevant: yes. It decides where the browser asks for updates. Every
+  update file is still verified against the MAR signing certificates compiled
+  into the updater (see services-mar-certs-pem.patch), so this URL alone cannot
+  deliver code.
+How to tell it works: Contents/Resources/application.ini in the built app shows
+  [AppUpdate] URL=<our value>; about:support's update section and the update
+  log (app.update.log=true) show requests going to that host.
+---
+ build/application.ini.in                      |  4 ++++
+ build/moz.build                               |  2 ++
+ build/moz.configure/update-programs.configure | 21 ++++++++++++++++++++
+ 3 files changed, 27 insertions(+)
+
+diff --git a/build/application.ini.in b/build/application.ini.in
+index 6df13230a45b2a86356f4e5a7b189c46f53e44cc..9ca1e8a75d352ae4507334b42e14780b8c8c6ddc 100644
+--- a/build/application.ini.in
++++ b/build/application.ini.in
+@@ -52,5 +52,9 @@ ServerURL=@MOZ_CRASHREPORTER_URL@/submit?id=@MOZ_APP_ID@&version=@MOZ_APP_VERSIO
+ 
+ #if MOZ_UPDATER
+ [AppUpdate]
++#ifdef MOZ_APPUPDATE_URL
++URL=@MOZ_APPUPDATE_URL@
++#else
+ URL=https://@MOZ_APPUPDATE_HOST@/update/6/%PRODUCT%/%VERSION%/%BUILD_ID%/%BUILD_TARGET%/%LOCALE%/%CHANNEL%/%OS_VERSION%/%SYSTEM_CAPABILITIES%/%DISTRIBUTION%/%DISTRIBUTION_VERSION%/update.xml
+ #endif
++#endif
+diff --git a/build/moz.build b/build/moz.build
+index 0182121940f19b14b950f6ed78a0c738dc3ee65a..c91eff92267fd197efef9e08d9d8d8074a643586 100644
+--- a/build/moz.build
++++ b/build/moz.build
+@@ -95,6 +95,8 @@ if CONFIG["MOZ_APP_BASENAME"]:
+     appini_defines["MOZ_APPUPDATE_HOST"] = "aus5.mozilla.org"
+     if CONFIG["MOZ_APPUPDATE_HOST"]:
+         appini_defines["MOZ_APPUPDATE_HOST"] = CONFIG["MOZ_APPUPDATE_HOST"]
++    if CONFIG["MOZ_APPUPDATE_URL"]:
++        appini_defines["MOZ_APPUPDATE_URL"] = CONFIG["MOZ_APPUPDATE_URL"]
+ 
+     GeneratedFile(
+         "application.ini",
+diff --git a/build/moz.configure/update-programs.configure b/build/moz.configure/update-programs.configure
+index e560df73310c9672b7986058b9def94a17e553d4..bdace3e175a056be885289d5d3c66e4c765d047b 100644
+--- a/build/moz.configure/update-programs.configure
++++ b/build/moz.configure/update-programs.configure
+@@ -145,6 +145,27 @@ set_config(
+     updater_smprivilegedexecutable_requirement,
+ )
+ 
++# Update URL for builds that are not served by Mozilla's update server
++# ==============================================================
++
++option(
++    env="MOZ_APPUPDATE_URL",
++    nargs=1,
++    when="--enable-updater",
++    help="Update URL template written to application.ini, replacing aus5.mozilla.org",
++)
++
++
++@depends("MOZ_APPUPDATE_URL", when="--enable-updater")
++def appupdate_url(value):
++    if value:
++        if not value[0].startswith("https://"):
++            die("MOZ_APPUPDATE_URL must start with https://")
++        return value[0]
++
++
++set_config("MOZ_APPUPDATE_URL", appupdate_url)
++
+ # MAR channel ID configuration
+ # ==============================================================
+ 

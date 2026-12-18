@@ -1,0 +1,10 @@
+# What the series is made against. tools/prove-series.py and tools/series.py read this file.
+# Mozilla's release: the signed source tarball firefox-153.9.0esr.source.tar.xz and the same release as a git tag.
+MOZILLA_TAG=FIREFOX_153_9_0esr_RELEASE
+MOZILLA_COMMIT=ddb95fa1bb32e33d7ed8c6b615d83b0fb18eadd1
+MOZILLA_REPO=https://github.com/mozilla-firefox/firefox
+# Momiji, the community build whose old-macOS work compat/ carries (read in full before import).
+MOMIJI_TAG=v153.9.0-1.esr-mj
+MOMIJI_COMMIT=9dbe8be31f32593fce1c72b5d41ae1042067013f
+MOMIJI_REPO=https://github.com/aobaharuki2005/firefox
+MOMIJI_DEPTH=12

@@ -1,0 +1,451 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Locks, threads and file calls for old macOS
+
+What: Low-level runtime changes. jemalloc's mutex uses OSSpinLock below
+  macOS 10.15 (os_unfair_lock is 10.12+), drops two constinit/constexpr
+  initialisations old toolchains rejected. mozglue's mutex skips a 10.14 attribute call.
+  Thread quality-of-service calls (nsThread, the profiler, the hang
+  monitor) only run on 10.10 and later. Downloads get their quarantine
+  attributes through the pre-10.10 key on 10.9 and older. nsLocalFile asks
+  Launch Services whether a file is an application. The code-signing flag
+  key is looked up at run time.
+Why: Each replaced call is missing on some old macOS version, so the
+  binary would fail to load or crash at the call.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+  10.9 and older:
+  quarantine key, QoS. Below 10.15: OSSpinLock in jemalloc.
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  Mozilla replaced OSSpinLock with os_unfair_lock in bug 1670885 (Firefox
+  103) and removed old @available checks in bug 1845144 (Firefox 118).
+Security: Low but real: jemalloc's lock guards the memory allocator, and
+  OSSpinLock can livelock under priority inversion (why Apple deprecated
+  it); downloads stay quarantined on every version (the key differs only).
+Test: build; on 10.10 the browser starts, downloads a file and the file
+  carries com.apple.quarantine (xattr -l).
+---
+ dom/ipc/ProcessHangMonitor.cpp   |  4 ++++
+ memory/build/Chunk.cpp           |  2 +-
+ memory/build/Mutex.cpp           |  2 ++
+ memory/build/Mutex.h             | 23 ++++++++++++++------
+ memory/build/RadixTree.h         |  4 +---
+ memory/build/mozjemalloc.cpp     |  6 ++---
+ mozglue/misc/Mutex_posix.cpp     |  2 ++
+ tools/profiler/core/platform.cpp |  9 +++++++-
+ xpcom/base/MacStringHelpers.mm   |  4 ++--
+ xpcom/base/nsMacUtilsImpl.cpp    | 16 ++++++++++++--
+ xpcom/io/CocoaFileUtils.mm       | 15 ++++++++++++-
+ xpcom/io/nsLocalFileUnix.cpp     | 18 +++++++--------
+ xpcom/threads/RWLock.h           |  2 +-
+ xpcom/threads/nsThread.cpp       |  6 ++++-
+ 14 files changed, 82 insertions(+), 31 deletions(-)
+
+diff --git a/dom/ipc/ProcessHangMonitor.cpp b/dom/ipc/ProcessHangMonitor.cpp
+index ff1b92365a31129b396f213f231d07b5be3eba6d..56e138f68b68ac1b185397e6462bb696c6146acc 100644
+--- a/dom/ipc/ProcessHangMonitor.cpp
++++ b/dom/ipc/ProcessHangMonitor.cpp
+@@ -668,6 +668,7 @@ mozilla::ipc::IPCResult HangMonitorChild::RecvSetMainThreadQoSPriority(
+            DefineQoS(aQoSPriority)));
+ 
+ #ifdef XP_MACOSX
++  if(__builtin_available(macOS 10.10, *)) {
+   // If the new priority is the background (low) priority, we can tell the OS to
+   // put the main thread on low-power cores. Alternately, if we are changing
+   // from the background to a higher priority, we change the main thread back to
+@@ -701,6 +702,7 @@ mozilla::ipc::IPCResult HangMonitorChild::RecvSetMainThreadQoSPriority(
+     MOZ_LOG(gQoSLog, LogLevel::Debug,
+             ("Override %s removed from main thread.", DefineQoS(aQoSPriority)));
+   }
++  }
+ #endif
+ 
+   return IPC_OK();
+@@ -1213,9 +1215,11 @@ ProcessHangMonitor::ProcessHangMonitor() : mCPOWTimeout(false) {
+   // On MacOS, ensure the priority is high enough to handle dispatches at
+   // high cpu load. USER_INITIATED class threads are prioritized just below
+   // the main thread.
++  if(__builtin_available(macOS 10.10, *)) {
+   mThread->Dispatch(NS_NewRunnableFunction(
+       "ProcessHangMonitor::SetPriority",
+       [] { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); }));
++  }
+ #endif
+ }
+ 
+diff --git a/memory/build/Chunk.cpp b/memory/build/Chunk.cpp
+index 5f0494abbd35dd606331574b3550937e42f388f3..c98b21f07943dc419877d767ffd5f4d6aa64fab0 100644
+--- a/memory/build/Chunk.cpp
++++ b/memory/build/Chunk.cpp
+@@ -492,7 +492,7 @@ void* pages_mmap_aligned(size_t size, size_t alignment,
+   return ret;
+ }
+ 
+-constinit AddressRadixTree<(sizeof(void*) << 3) - LOG2(kChunkSize)> gChunkRTree;
++AddressRadixTree<(sizeof(void*) << 3) - LOG2(kChunkSize)> gChunkRTree;
+ 
+ // Protects chunk-related data structures.
+ static Mutex chunks_mtx;
+diff --git a/memory/build/Mutex.cpp b/memory/build/Mutex.cpp
+index bbdf7fa2be899fbbd056f42c3866240e07f2aee0..054b00f74793f81591fa24552ce3ebbeb279d776 100644
+--- a/memory/build/Mutex.cpp
++++ b/memory/build/Mutex.cpp
+@@ -13,6 +13,8 @@ bool Mutex::TryLock() {
+ 
+ #if defined(XP_WIN)
+   return !!TryEnterCriticalSection(mMutex.addr());
++#elif defined(XP_DARWIN) && __MAC_OS_X_VERSION_MIN_REQUIRED < 101500
++  return OSSpinLockTry(&mMutex);
+ #elif defined(XP_DARWIN)
+   return os_unfair_lock_trylock(&mMutex);
+ #else
+diff --git a/memory/build/Mutex.h b/memory/build/Mutex.h
+index a9fa6b549ecdf86640ed9d992bb2abfc371fdd85..45651c8a15253d560595e87dea6db1fd0c150c1e 100644
+--- a/memory/build/Mutex.h
++++ b/memory/build/Mutex.h
+@@ -11,7 +11,12 @@
+ #  include <pthread.h>
+ #endif
+ #if defined(XP_DARWIN)
+-#  include <os/lock.h>
++#  include <Availability.h>
++#  if __MAC_OS_X_VERSION_MIN_REQUIRED < 101500
++#    include <libkern/OSAtomic.h>
++#  else
++#    include <os/lock.h>
++#  endif
+ #endif
+ 
+ #include "mozilla/Assertions.h"
+@@ -19,7 +24,7 @@
+ #include "mozilla/MaybeStorageBase.h"
+ #include "mozilla/ThreadSafety.h"
+ 
+-#if defined(XP_DARWIN)
++#if defined(XP_DARWIN) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 101500
+ // For information about the following undocumented flags and functions see
+ // https://github.com/apple/darwin-xnu/blob/main/bsd/sys/ulock.h and
+ // https://github.com/apple/darwin-libplatform/blob/main/private/os/lock_private.h
+@@ -33,7 +38,7 @@ OS_UNFAIR_LOCK_AVAILABILITY
+ OS_EXPORT OS_NOTHROW OS_NONNULL_ALL void os_unfair_lock_lock_with_options(
+     os_unfair_lock_t lock, os_unfair_lock_options_t options);
+ }
+-#endif  // defined(XP_DARWIN)
++#endif
+ 
+ // Mutexes are based on spinlocks.  We can't use normal pthread spinlocks in all
+ // places, because they require malloc()ed memory, which causes bootstrapping
+@@ -48,6 +53,8 @@ struct MOZ_CAPABILITY("mutex") Mutex {
+ #if defined(XP_WIN)
+   // MaybeStorageBase provides a constexpr constructor.
+   mozilla::detail::MaybeStorageBase<CRITICAL_SECTION> mMutex;
++#elif defined(XP_DARWIN) && __MAC_OS_X_VERSION_MIN_REQUIRED < 101500
++  OSSpinLock mMutex = OS_SPINLOCK_INIT;
+ #elif defined(XP_DARWIN)
+   os_unfair_lock mMutex = OS_UNFAIR_LOCK_INIT;
+ #elif defined(XP_LINUX) && !defined(ANDROID)
+@@ -78,6 +85,8 @@ struct MOZ_CAPABILITY("mutex") Mutex {
+     if (!InitializeCriticalSectionAndSpinCount(mMutex.addr(), 5000)) {
+       return false;
+     }
++#elif defined(XP_DARWIN) && __MAC_OS_X_VERSION_MIN_REQUIRED < 101500
++    mMutex = OS_SPINLOCK_INIT;
+ #elif defined(XP_DARWIN)
+     mMutex = OS_UNFAIR_LOCK_INIT;
+ #elif defined(XP_LINUX) && !defined(ANDROID)
+@@ -104,6 +113,8 @@ struct MOZ_CAPABILITY("mutex") Mutex {
+ 
+ #if defined(XP_WIN)
+     EnterCriticalSection(mMutex.addr());
++#elif defined(XP_DARWIN) && __MAC_OS_X_VERSION_MIN_REQUIRED < 101500
++    OSSpinLockLock(&mMutex);
+ #elif defined(XP_DARWIN)
+     // We rely on a non-public function to improve performance here.
+     // The OS_UNFAIR_LOCK_DATA_SYNCHRONIZATION flag informs the kernel that
+@@ -127,6 +138,8 @@ struct MOZ_CAPABILITY("mutex") Mutex {
+ 
+ #if defined(XP_WIN)
+     LeaveCriticalSection(mMutex.addr());
++#elif defined(XP_DARWIN) && __MAC_OS_X_VERSION_MIN_REQUIRED < 101500
++    OSSpinLockUnlock(&mMutex);
+ #elif defined(XP_DARWIN)
+     os_unfair_lock_unlock(&mMutex);
+ #else
+@@ -134,10 +147,6 @@ struct MOZ_CAPABILITY("mutex") Mutex {
+ #endif
+   }
+ 
+-#if defined(XP_DARWIN)
+-  static bool SpinInKernelSpace();
+-  static const bool gSpinInKernelSpace;
+-#endif  // XP_DARWIN
+ };
+ 
+ // Mutex that can be used for static initialization.
+diff --git a/memory/build/RadixTree.h b/memory/build/RadixTree.h
+index c9260ea35e487899755f10f20d7df450e0dabdb8..6605490d9cdf76934cb948f4e15b49b16913ffbc 100644
+--- a/memory/build/RadixTree.h
++++ b/memory/build/RadixTree.h
+@@ -44,11 +44,9 @@ class AddressRadixTree {
+   Mutex mLock MOZ_UNANNOTATED;
+   // We guard only the single slot creations and assume read-only is safe
+   // at any time.
+-  void** mRoot = nullptr;
++  void** mRoot;
+ 
+  public:
+-  // Note that the constructor does not initialise the mutex.
+-  constexpr AddressRadixTree() {}
+ 
+   bool Init() MOZ_REQUIRES(gInitLock) MOZ_EXCLUDES(mLock);
+ 
+diff --git a/memory/build/mozjemalloc.cpp b/memory/build/mozjemalloc.cpp
+index 0d5cc6c49e6fc2d0750508c14cf2da71fb8bd59c..8891e7e85f815a08b59e05bf62a73fe81a186fdb 100644
+--- a/memory/build/mozjemalloc.cpp
++++ b/memory/build/mozjemalloc.cpp
+@@ -534,8 +534,8 @@ class ArenaCollection {
+     return aArenaId & MAIN_THREAD_ARENA_BIT;
+   }
+ 
+-  arena_t* mDefaultArena = nullptr;
+-  arena_id_t mLastPublicArenaId MOZ_GUARDED_BY(mLock) = 0;
++  arena_t* mDefaultArena;
++  arena_id_t mLastPublicArenaId MOZ_GUARDED_BY(mLock);
+ 
+   // Accessing mArenas and mPrivateArenas can only be done while holding mLock.
+   Tree mArenas MOZ_GUARDED_BY(mLock);
+@@ -575,7 +575,7 @@ class ArenaCollection {
+   Atomic<bool> mIsDeferredPurgeEnabled;
+ };
+ 
+-constinit static ArenaCollection gArenas;
++MOZ_RUNINIT static ArenaCollection gArenas;
+ 
+ // Protects huge allocation-related data structures.
+ static Mutex huge_mtx;
+diff --git a/mozglue/misc/Mutex_posix.cpp b/mozglue/misc/Mutex_posix.cpp
+index 6ca4ca75cf47e8b335adb62b3ebd08f665cdaae3..86445308dd5ef07ec847f2d5e232c41be77bcc2d 100644
+--- a/mozglue/misc/Mutex_posix.cpp
++++ b/mozglue/misc/Mutex_posix.cpp
+@@ -63,9 +63,11 @@ mozilla::detail::MutexImpl::MutexImpl() {
+                     "mozilla::detail::MutexImpl::MutexImpl: "
+                     "pthread_mutexattr_settype failed");
+ #  elif defined(POLICY_KIND)
++    if (__builtin_available(macOS 10.14, *)) {
+   TRY_CALL_PTHREADS(pthread_mutexattr_setpolicy_np(&attr, POLICY_KIND),
+                     "mozilla::detail::MutexImpl::MutexImpl: "
+                     "pthread_mutexattr_setpolicy_np failed");
++    }
+ #  endif
+   attrp = &attr;
+ #endif
+diff --git a/tools/profiler/core/platform.cpp b/tools/profiler/core/platform.cpp
+index 9839ed57519b83e14f6d9082289a0d78d4599b55..741c0e9a0c6ca6c643e75686ce1f46320341f4ab 100644
+--- a/tools/profiler/core/platform.cpp
++++ b/tools/profiler/core/platform.cpp
+@@ -7798,6 +7798,13 @@ void profiler_mark_thread_awake() {
+       currentPriority = threadInfo.Priority;
+     }
+   }
++#endif
++#if defined(GP_OS_darwin)
++  size_t qos_self_retval;
++  if(__builtin_available(macOS 10.10, *))
++    qos_self_retval = qos_class_self();
++  else
++    qos_self_retval = QOS_CLASS_UNSPECIFIED;
+ #endif
+   PROFILER_MARKER("Awake", OTHER, MarkerTiming::IntervalStart(), CPUAwakeMarker,
+                   0 /* CPU time */
+@@ -7807,7 +7814,7 @@ void profiler_mark_thread_awake() {
+ #endif
+ #if defined(GP_OS_darwin)
+                   ,
+-                  qos_class_self()
++                  qos_self_retval
+ #endif
+ #if defined(GP_OS_windows)
+                       ,
+diff --git a/xpcom/base/MacStringHelpers.mm b/xpcom/base/MacStringHelpers.mm
+index 6d83429987098d594b48826b0c370e62df2d1fc0..3ee192ec67a6c09efd039bda56508cd33a29cb5d 100644
+--- a/xpcom/base/MacStringHelpers.mm
++++ b/xpcom/base/MacStringHelpers.mm
+@@ -18,8 +18,8 @@ void CopyNSStringToXPCOMString(const NSString* aFrom, nsAString& aTo) {
+   }
+ 
+   NSUInteger len = [aFrom length];
+-  if (len > std::numeric_limits<nsAString::size_type>::max()) {
+-    aTo.AllocFailed(std::numeric_limits<nsAString::size_type>::max());
++  if (len > NSUIntegerMax) {
++    aTo.AllocFailed(NSUIntegerMax);
+   }
+ 
+   aTo.SetLength(len);
+diff --git a/xpcom/base/nsMacUtilsImpl.cpp b/xpcom/base/nsMacUtilsImpl.cpp
+index 9615e727148a0e336482ce6a4fdd4681e1597e8f..135c74ccba0215a4cb702428d9c19748a511ee52 100644
+--- a/xpcom/base/nsMacUtilsImpl.cpp
++++ b/xpcom/base/nsMacUtilsImpl.cpp
+@@ -19,6 +19,7 @@
+ #include "nsThreadUtils.h"
+ #include "nsXULAppAPI.h"
+ #include "prenv.h"
++#include <dlfcn.h>
+ 
+ #if defined(MOZ_SANDBOX)
+ #  include "mozilla/SandboxSettings.h"
+@@ -639,8 +640,19 @@ CodeSignatureType GetSignatureTypeImpl(const nsCString& aPath) {
+     return CodeSignatureType::UnexpectedError;
+   }
+ 
+-  CFNumberRef flagsRef =
+-      (CFNumberRef)CFDictionaryGetValue(signingInfo, kSecCodeInfoFlags);
++  // per blueboxd we need to grab this flag a little differently
++  // on older macs, as we can't access kSecCodeInfoFlags directly:
++  // https://github.com/blueboxd/chromium-legacy/blob/master.lion/chrome/browser/apps/app_shim/code_signature_mac.cc#L87
++  static CFStringRef const* kSecCodeInfoFlagsStr =
++      reinterpret_cast<CFStringRef*>(dlsym(((void*)-2), "kSecCodeInfoFlags"));
++  CFNumberRef flagsRef;
++  if (kSecCodeInfoFlagsStr) {
++    flagsRef =
++        (CFNumberRef)CFDictionaryGetValue(signingInfo, kSecCodeInfoFlagsStr);
++  } else {
++    flagsRef = nullptr;
++  }
++
+   if (!flagsRef) {
+     // Is it signed? No kSecCodeInfoFlags key indicates unsigned
+     // code per SecCodeCopySigningInformation documentation.
+diff --git a/xpcom/io/CocoaFileUtils.mm b/xpcom/io/CocoaFileUtils.mm
+index 10b71a4c70a774b8b03c72d8aac1804e11a8863b..e304caf466ea86efb65b67f1b0741bf9993b4c6d 100644
+--- a/xpcom/io/CocoaFileUtils.mm
++++ b/xpcom/io/CocoaFileUtils.mm
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "CocoaFileUtils.h"
++#include "nsCocoaFeatures.h"
+ #include "nsCocoaUtils.h"
+ #include <Cocoa/Cocoa.h>
+ #include "nsObjCExceptions.h"
+@@ -10,6 +11,11 @@
+ #include "nsString.h"
+ #include "mozilla/MacStringHelpers.h"
+ 
++// Need to cope with us using old versions of the SDK and needing this on 10.10+
++#if !defined(MAC_OS_X_VERSION_10_10) || (MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_X_VERSION_10_10)
++const CFStringRef kCFURLQuarantinePropertiesKey = CFSTR("NSURLQuarantinePropertiesKey");
++#endif
++
+ namespace CocoaFileUtils {
+ 
+ nsresult RevealFileInFinder(CFURLRef url) {
+@@ -209,6 +215,13 @@ void AddOriginMetadataToFile(const CFStringRef filePath,
+   ::CFRelease(mdItem);
+ }
+ 
++static CFStringRef GetQuarantinePropKey() {
++  if (nsCocoaFeatures::OnYosemiteOrLater()) {
++    return kCFURLQuarantinePropertiesKey;
++  }
++  return kLSItemQuarantineProperties;
++}
++
+ // Can be called off of the main thread.
+ static CFMutableDictionaryRef CreateQuarantineDictionary(
+     const CFURLRef aFileURL, const bool aCreateProps) {
+@@ -221,7 +234,7 @@ static CFMutableDictionaryRef CreateQuarantineDictionary(
+                                            &kCFTypeDictionaryValueCallBacks);
+   } else {
+     Boolean success = ::CFURLCopyResourcePropertyForKey(
+-        aFileURL, kCFURLQuarantinePropertiesKey, &quarantineProps, nullptr);
++        aFileURL, GetQuarantinePropKey(), &quarantineProps, nullptr);
+     // If there aren't any quarantine properties then the user probably
+     // set up an exclusion and we don't need to add metadata.
+     if (!success || !quarantineProps) {
+diff --git a/xpcom/io/nsLocalFileUnix.cpp b/xpcom/io/nsLocalFileUnix.cpp
+index 3875223f98e4955c9909f8841185f1e819c8b65e..d1cfc702d52a2547d37c27e30ffccea07d6c720d 100644
+--- a/xpcom/io/nsLocalFileUnix.cpp
++++ b/xpcom/io/nsLocalFileUnix.cpp
+@@ -1981,6 +1981,7 @@ nsLocalFile::IsExecutable(bool* aResult) {
+     }
+   }
+ 
++  // On OS X, then query Launch Services.
+ #ifdef MOZ_WIDGET_COCOA
+   // Certain Mac applications, such as Classic applications, which
+   // run under Rosetta, might not have the +x mode bit but are still
+@@ -1990,16 +1991,15 @@ nsLocalFile::IsExecutable(bool* aResult) {
+     return NS_ERROR_FAILURE;
+   }
+ 
+-  CFBooleanRef isApp = nullptr;
+-  *aResult = ::CFURLCopyResourcePropertyForKey(url, kCFURLIsApplicationKey,
+-                                               &isApp, nullptr) &&
+-             (isApp == kCFBooleanTrue);
++  LSItemInfoRecord itemInfo;
++  OSStatus result =
++      ::LSCopyItemInfoForURL(url, kLSRequestAllInfo, &itemInfo);
+   ::CFRelease(url);
+-  if (isApp) {
+-    ::CFRelease(isApp);
+-  }
+-  if (*aResult) {
+-    return NS_OK;
++  if (result == noErr) {
++    if ((itemInfo.flags & kLSItemInfoIsApplication) != 0) {
++      *aResult = true;
++      return NS_OK;
++    }
+   }
+ #endif
+ 
+diff --git a/xpcom/threads/RWLock.h b/xpcom/threads/RWLock.h
+index 4a4a53b870a3b9c58cb41273182ff0bb2ce8defd..d43a33ab5d4addd474052a938a3a8dfd36e5e3a6 100644
+--- a/xpcom/threads/RWLock.h
++++ b/xpcom/threads/RWLock.h
+@@ -180,7 +180,7 @@ typedef BaseAutoTryWriteLock<RWLock> AutoTryWriteLock;
+ // calls to WriteLock() and WriteUnlock().
+ typedef BaseAutoWriteLock<RWLock> AutoWriteLock;
+ 
+-class MOZ_ONLY_USED_TO_AVOID_STATIC_CONSTRUCTORS MOZ_CAPABILITY("rwlock")
++class  MOZ_CAPABILITY("rwlock")
+     StaticRWLock {
+  public:
+   // In debug builds, check that mLock is initialized for us as we expect by
+diff --git a/xpcom/threads/nsThread.cpp b/xpcom/threads/nsThread.cpp
+index 0c0e9775fa0f356421c1f15f7cb12101647188f4..4e004cd40903def344a19c07e12158242ea42015 100644
+--- a/xpcom/threads/nsThread.cpp
++++ b/xpcom/threads/nsThread.cpp
+@@ -339,10 +339,12 @@ void nsThread::ThreadFunc(void* aArg) {
+   self->InitCommon();
+ 
+ #ifdef XP_MACOSX
+-  if (nsCocoaFeatures::OnTahoeOrLater()) {
++  if (__builtin_available(macOS 10.10, *)) {
++    if (nsCocoaFeatures::OnTahoeOrLater()) {
+     // On macOS 26+, use "User Initiated" as the default quality of service.
+     // It may make sense to do this on all versions of macOS.
+     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++    }
+   }
+ #endif
+ 
+@@ -982,6 +984,7 @@ NS_IMETHODIMP nsThread::SetThreadQoS(nsIThread::QoSPriority aPriority) {
+   // Only arm64 macs may possess heterogeneous cores. On these, we can tell
+   // a thread to set its own QoS status. On intel macs things should behave
+   // normally, and the OS will ignore the QoS state of the thread.
++  if(__builtin_available(macOS 10.10, *)) {
+   if (aPriority == nsIThread::QOS_PRIORITY_LOW) {
+     pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
+   } else if (NS_IsMainThread()) {
+@@ -992,6 +995,7 @@ NS_IMETHODIMP nsThread::SetThreadQoS(nsIThread::QoSPriority aPriority) {
+   } else {
+     pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0);
+   }
++  }
+ #endif
+   // Do nothing if an OS-specific implementation is unavailable.
+   return NS_OK;

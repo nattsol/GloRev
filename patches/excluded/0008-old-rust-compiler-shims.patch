@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: shims for Rust compilers older than 1.81
+
+Excluded: mozglue's build.rs/lib.rs fallback from PanicHookInfo to
+  PanicInfo (Rust older than 1.81) and kvstore's io::Error::other shim
+  (Rust older than 1.74). Firefox 153 needs a far newer Rust than either,
+  so these cannot take effect; our recipe uses Mozilla's pinned Rust.
+Origin: Momiji commit 2f997ded7351.
+---
+ mozglue/static/rust/build.rs         |  8 ++++++++
+ mozglue/static/rust/lib.rs           |  3 +++
+ toolkit/components/kvstore/src/fs.rs | 19 ++++++++++---------
+ 3 files changed, 21 insertions(+), 9 deletions(-)
+
+diff --git a/mozglue/static/rust/build.rs b/mozglue/static/rust/build.rs
+index 1c886caef58939b8d3ce0b77f41de6ca4c509a76..674e856d54f0ec7ba47328a656aed6da69cd85d3 100644
+--- a/mozglue/static/rust/build.rs
++++ b/mozglue/static/rust/build.rs
+@@ -21,8 +21,16 @@ fn main() {
+     // code in tree, but the version here is such that it's effectively never used.
+     let max_alloc_error_panic_version = Version::parse("1.97.0-alpha").unwrap();
+ 
++    if ver >= Version::parse("1.80.0-alpha").unwrap() {
+     println!("cargo::rustc-check-cfg=cfg(has_panic_hook_info)");
+     println!("cargo::rustc-check-cfg=cfg(oom_with, values(\"hook\", \"alloc_error_panic\"))");
++    }
++    // As of 1.81, std::panic::PanicInfo is deprecated and replaced by
++    // std::panic::PanicHookInfo. Using the former becomes a warning in
++    // 1.82, but we can use the new type as of 1.81.
++    if ver >= Version::parse("1.81.0-beta").unwrap() {
++        println!("cargo:rustc-cfg=has_panic_hook_info");
++    }
+     if ver < max_oom_hook_version {
+         println!("cargo:rustc-cfg=oom_with=\"hook\"");
+     } else if ver < max_alloc_error_panic_version {
+diff --git a/mozglue/static/rust/lib.rs b/mozglue/static/rust/lib.rs
+index 783d4a6d2c7533f94a582c4b0c6a11606b55e299..b46b6ad6d55b33e5feb5dab5ecbd3bd4df44d612 100644
+--- a/mozglue/static/rust/lib.rs
++++ b/mozglue/static/rust/lib.rs
+@@ -13,7 +13,10 @@ use std::os::raw::c_char;
+ use std::os::raw::c_int;
+ use std::os::raw::c_void;
+ use std::panic;
++#[cfg(has_panic_hook_info)]
+ use std::panic::PanicHookInfo;
++#[cfg(not(has_panic_hook_info))]
++use std::panic::PanicInfo as PanicHookInfo;
+ 
+ #[link(name = "wrappers")]
+ extern "C" {
+diff --git a/toolkit/components/kvstore/src/fs.rs b/toolkit/components/kvstore/src/fs.rs
+index 37ac203c852195de23f8858520cac9f179769168..f7ca3e3abc90f683b799f195586b74efa02bf03c 100644
+--- a/toolkit/components/kvstore/src/fs.rs
++++ b/toolkit/components/kvstore/src/fs.rs
+@@ -4,17 +4,18 @@
+ 
+ use std::{borrow::Borrow, io, path::PathBuf};
+ 
+-/// A representation of a path as a wide character sequence that can
+-/// contain unpaired surrogates.
+-///
+-/// A [`WidePathBuf`] can be created from an [`nsstring::nsAString`],
+-/// and copied into an `[nsstring::nsString]`, without re-encoding.
+-/// Unlike `ns{A}String`, [`WidePathBuf`] implements the built-in
+-/// comparison and hashing traits, so it can be used as a key in
+-/// a `HashMap` or a `BTreeMap`.
+ #[derive(Clone, Debug, Eq, Hash, Ord, PartialOrd, PartialEq)]
+ pub struct WidePathBuf(Vec<u16>);
+ 
++//alex's shim from crashreporter
++// Shim until min rust version 1.74 which allows std::io::Error::other
++fn error_other<E>(error: E) -> std::io::Error
++where
++    E: Into<Box<dyn std::error::Error + Send + Sync>>,
++{
++    std::io::Error::new(std::io::ErrorKind::Other, error)
++}
++
+ impl WidePathBuf {
+     /// Creates a [`WidePathBuf`] from a wide character sequence.
+     pub fn new(wide: impl AsRef<[u16]>) -> Self {
+@@ -49,7 +50,7 @@ impl WidePathBuf {
+                 ffi::{CStr, CString, OsString},
+                 os::unix::prelude::*,
+             };
+-            let path = CString::new(String::from_utf16(&*self.0).map_err(io::Error::other)?)?;
++            let path = CString::new(String::from_utf16(&*self.0).map_err(error_other)?)?;
+             let mut bytes = [0 as libc::c_char; libc::PATH_MAX as usize];
+             let ptr = unsafe { libc::realpath(path.as_ptr(), bytes[..].as_mut_ptr()) };
+             if ptr.is_null() {

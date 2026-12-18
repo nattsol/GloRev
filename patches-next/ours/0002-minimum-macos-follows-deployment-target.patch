@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Info.plist: minimum macOS follows the deployment target
+
+What: Exports the deployment target as MACOS_DEPLOYMENT_TARGET from
+  configure and writes it into Info.plist's LSMinimumSystemVersion,
+  replacing the fixed 10.7.0 from compat build-old-macos-deployment-target.
+Why: A binary built for 10.9 or 10.10 still said 10.7.0, so on 10.7 or
+  10.8 the app would launch and crash on the first missing symbol. With
+  the real value, Finder refuses to open it on an older system and says
+  which macOS it needs.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: ours.
+Security: None.
+Test: build with MACOSX_DEPLOYMENT_TARGET=10.9; the packaged app's
+  Contents/Info.plist has LSMinimumSystemVersion 10.9.
+---
+ browser/app/Makefile.in                     | 2 +-
+ browser/app/macbuild/Contents/Info.plist.in | 2 +-
+ build/moz.configure/toolchain.configure     | 2 ++
+ 3 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/browser/app/Makefile.in b/browser/app/Makefile.in
+index 06d34897477041b40b14cb82e1108b7092f4eaed..07852b9aa7808852f5656d7af39bdeaac9d2722b 100644
+--- a/browser/app/Makefile.in
++++ b/browser/app/Makefile.in
+@@ -73,7 +73,7 @@ tools repackage:: $(DIST)/bin/$(MOZ_APP_NAME) $(objdir)/macbuild/Contents/MacOS-
+ 	$(MKDIR) -p '$(dist_dest)/$(LPROJ)'
+ 	rsync -a --exclude '*.in' $(srcdir)/macbuild/Contents '$(dist_dest)' --exclude English.lproj
+ 	rsync -a --exclude '*.in' $(srcdir)/macbuild/Contents/Resources/English.lproj/ '$(dist_dest)/$(LPROJ)'
+-	$(call py_action,preprocessor Info.plist,-Fsubstitution -DAPP_VERSION='$(MOZ_APP_VERSION)' -DMOZ_APP_NAME='$(MOZ_APP_NAME)' -DMAC_APP_NAME='$(MAC_APP_NAME)' -DMOZ_MACBUNDLE_ID='$(MOZ_MACBUNDLE_ID)' -DMAC_BUNDLE_VERSION='$(MAC_BUNDLE_VERSION)' -DMOZ_SMPRIVILEGEDEXECUTABLES_REQUIREMENTS='$(MOZ_SMPRIVILEGEDEXECUTABLES_REQUIREMENTS)' -DMOZ_DEVELOPER_REPO_PATH='$(topsrcdir)' -DMOZ_DEVELOPER_OBJ_PATH='$(topobjdir)' $(srcdir)/macbuild/Contents/Info.plist.in -o '$(dist_dest)/Contents/Info.plist')
++	$(call py_action,preprocessor Info.plist,-Fsubstitution -DAPP_VERSION='$(MOZ_APP_VERSION)' -DMOZ_APP_NAME='$(MOZ_APP_NAME)' -DMAC_APP_NAME='$(MAC_APP_NAME)' -DMOZ_MACBUNDLE_ID='$(MOZ_MACBUNDLE_ID)' -DMAC_BUNDLE_VERSION='$(MAC_BUNDLE_VERSION)' -DMACOS_DEPLOYMENT_TARGET='$(MACOS_DEPLOYMENT_TARGET)' -DMOZ_SMPRIVILEGEDEXECUTABLES_REQUIREMENTS='$(MOZ_SMPRIVILEGEDEXECUTABLES_REQUIREMENTS)' -DMOZ_DEVELOPER_REPO_PATH='$(topsrcdir)' -DMOZ_DEVELOPER_OBJ_PATH='$(topobjdir)' $(srcdir)/macbuild/Contents/Info.plist.in -o '$(dist_dest)/Contents/Info.plist')
+ 	$(call py_action,preprocessor InfoPlist.strings,-Fsubstitution --output-encoding utf-16 -DMAC_APP_NAME='$(MAC_APP_NAME)' $(srcdir)/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in -o '$(dist_dest)/$(LPROJ)/InfoPlist.strings')
+ 	rsync -a --exclude-from='$(objdir)/macbuild/Contents/MacOS-files.txt' $(DIST)/bin/ '$(dist_dest)/Contents/Resources'
+ 	rsync -a --include-from='$(objdir)/macbuild/Contents/MacOS-files.txt' --exclude '*' $(DIST)/bin/ '$(dist_dest)/Contents/MacOS'
+diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/Contents/Info.plist.in
+index 600869961933bac34ccacfbe00d0e8a97faa229e..e519dd416a784ea89e9a19414615f104d92a493a 100644
+--- a/browser/app/macbuild/Contents/Info.plist.in
++++ b/browser/app/macbuild/Contents/Info.plist.in
+@@ -253,7 +253,7 @@
+ 	<key>LSFileQuarantineEnabled</key>
+ 	<true/>
+ 	<key>LSMinimumSystemVersion</key>
+-	<string>10.7.0</string>
++	<string>@MACOS_DEPLOYMENT_TARGET@</string>
+   <key>NSSupportsAutomaticGraphicsSwitching</key>
+   <true/>
+   <key>NSRequiresAquaSystemAppearance</key>
+diff --git a/build/moz.configure/toolchain.configure b/build/moz.configure/toolchain.configure
+index 6c6040abec67a352ef549e839ad9e41220c1529c..60aa863896b1740c701e246666eb15d507f1ce09 100644
+--- a/build/moz.configure/toolchain.configure
++++ b/build/moz.configure/toolchain.configure
+@@ -220,6 +220,8 @@ with only_when(target_is_osx):
+             return True
+ 
+     set_config("MOZ_LEGACY_MACOS", legacy_macos_target)
++    # omb: the minimum OS written into Info.plist follows the real target.
++    set_config("MACOS_DEPLOYMENT_TARGET", macos_target)
+     set_define("MOZ_LEGACY_MACOS", legacy_macos_target)
+ 
+ 

@@ -1,0 +1,822 @@
+[
+ {
+  "src": "browser/components/aboutwelcome/assets/br-gratitude-fox-rock.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/br-gratitude-fox-rock.svg",
+  "action": "illus",
+  "piece": "dusk",
+  "screen": "Welcome back (about:welcome)"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/mr-gratitude.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/mr-gratitude.svg",
+  "action": "illus",
+  "piece": "dusk",
+  "screen": "Onboarding message: thanks for choosing the browser"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/mr-rtamo-background-image.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/mr-rtamo-background-image.svg",
+  "action": "backdrop",
+  "piece": "dusk",
+  "screen": "Welcome after installing an add-on (background behind the add-on icon)"
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/highlights/omc-newtab-wallpapers.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/highlights/omc-newtab-wallpapers.svg",
+  "action": "illus",
+  "piece": "dusk",
+  "screen": "New Tab tip: wallpapers"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/br-import-fox-house.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/br-import-fox-house.svg",
+  "action": "illus",
+  "piece": "cabin",
+  "screen": "Welcome: import from another browser"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/device-migration.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/device-migration.svg",
+  "action": "illus",
+  "piece": "cabin",
+  "screen": "Welcome: moving from another computer"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/br-fxa-fox-mirror.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/br-fxa-fox-mirror.svg",
+  "action": "illus",
+  "piece": "devices",
+  "screen": "Welcome: sign in to sync"
+ },
+ {
+  "src": "browser/components/asrouter/content/assets/fox-with-devices.svg",
+  "omni": "browser/chrome/browser/content/browser/asrouter/assets/fox-with-devices.svg",
+  "action": "illus",
+  "piece": "devices",
+  "screen": "Message: sync your devices"
+ },
+ {
+  "src": "browser/components/asrouter/content/assets/fox-with-mobile.svg",
+  "omni": "browser/chrome/browser/content/browser/asrouter/assets/fox-with-mobile.svg",
+  "action": "illus",
+  "piece": "devices",
+  "screen": "Message: on your phone (unused file)"
+ },
+ {
+  "src": "browser/components/firefoxview/content/synced-tabs-empty.svg",
+  "omni": "browser/chrome/browser/content/browser/firefoxview/synced-tabs-empty.svg",
+  "action": "illus",
+  "piece": "devices",
+  "screen": "Tab View: tabs from other devices, none yet"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/br-amo-fox-paint.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/br-amo-fox-paint.svg",
+  "action": "illus",
+  "piece": "tiles",
+  "screen": "Welcome: make it yours with add-ons"
+ },
+ {
+  "src": "browser/themes/shared/addons/extensions-panel-empty-illustration.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/addons/extensions-panel-empty-illustration.svg",
+  "action": "illus",
+  "piece": "tiles",
+  "screen": "Extensions panel: no extensions yet"
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/puzzle-fox.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/puzzle-fox.svg",
+  "action": "illus",
+  "piece": "tiles",
+  "screen": "New Tab (unused file)"
+ },
+ {
+  "src": "browser/components/asrouter/content/assets/fox-with-profiles.svg",
+  "omni": "browser/chrome/browser/content/browser/asrouter/assets/fox-with-profiles.svg",
+  "action": "illus",
+  "piece": "tiles",
+  "screen": "Callout: profiles"
+ },
+ {
+  "src": "browser/themes/shared/illustrations/tab-groups.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/illustrations/tab-groups.svg",
+  "action": "illus",
+  "piece": "tiles",
+  "screen": "Tab groups list"
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/highlights/omc-newtab-shortcuts.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/highlights/omc-newtab-shortcuts.svg",
+  "action": "illus",
+  "piece": "tiles",
+  "screen": "New Tab tip: shortcuts"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/fox-doodle-backup.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/fox-doodle-backup.svg",
+  "action": "illus",
+  "piece": "keep",
+  "screen": "Message: back up your data"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/fox-doodle-backup-restore.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/fox-doodle-backup-restore.svg",
+  "action": "illus",
+  "piece": "keep",
+  "screen": "Welcome: restore from a backup"
+ },
+ {
+  "src": "browser/components/asrouter/content/assets/fox-with-box-on-cloud.svg",
+  "omni": "browser/chrome/browser/content/browser/asrouter/assets/fox-with-box-on-cloud.svg",
+  "action": "illus",
+  "piece": "keep",
+  "screen": "Message: backup (test message)"
+ },
+ {
+  "src": "browser/components/asrouter/content/assets/fox-with-locked-box.svg",
+  "omni": "browser/chrome/browser/content/browser/asrouter/assets/fox-with-locked-box.svg",
+  "action": "illus",
+  "piece": "keep",
+  "screen": "Message: backup (test message)"
+ },
+ {
+  "src": "toolkit/components/satchel/megalist/content/icons/cpm-fox-illustration.svg",
+  "omni": "toolkit/chrome/toolkit/content/global/megalist/icons/cpm-fox-illustration.svg",
+  "action": "illus",
+  "piece": "keep",
+  "screen": "Passwords: none saved yet"
+ },
+ {
+  "src": "browser/components/asrouter/content/assets/fox-with-checkmark.svg",
+  "omni": "browser/chrome/browser/content/browser/asrouter/assets/fox-with-checkmark.svg",
+  "action": "illus",
+  "piece": "trust-on",
+  "screen": "Message: done"
+ },
+ {
+  "src": "toolkit/themes/shared/illustrations/kit-happy.svg",
+  "omni": "toolkit/chrome/toolkit/skin/classic/global/illustrations/kit-happy.svg",
+  "action": "illus",
+  "piece": "trust-on",
+  "screen": "Settings: all good notice"
+ },
+ {
+  "src": "browser/themes/shared/identity-block/trustpanel-graphic-enabled.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/trustpanel-graphic-enabled.svg",
+  "action": "illus",
+  "piece": "trust-on",
+  "screen": "Site privacy panel: protections on"
+ },
+ {
+  "src": "toolkit/themes/shared/illustrations/security-error.svg",
+  "omni": "toolkit/chrome/toolkit/skin/classic/global/illustrations/security-error.svg",
+  "action": "illus",
+  "piece": "caution",
+  "screen": "Certificate error page (Warning: potential security risk)"
+ },
+ {
+  "src": "browser/components/controlcenter/content/assets/fox-concern.svg",
+  "omni": "browser/chrome/browser/content/browser/controlcenter/assets/fox-concern.svg",
+  "action": "illus",
+  "piece": "trust-warn",
+  "screen": "Site privacy panel: a breach alert for this site"
+ },
+ {
+  "src": "toolkit/themes/shared/illustrations/kit-concerned.svg",
+  "omni": "toolkit/chrome/toolkit/skin/classic/global/illustrations/kit-concerned.svg",
+  "action": "illus",
+  "piece": "trust-warn",
+  "screen": "Settings: something needs attention"
+ },
+ {
+  "src": "browser/themes/shared/identity-block/trustpanel-graphic-warning.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/trustpanel-graphic-warning.svg",
+  "action": "illus",
+  "piece": "trust-warn",
+  "screen": "Site privacy panel: connection not secure"
+ },
+ {
+  "src": "toolkit/themes/shared/illustrations/no-connection.svg",
+  "omni": "toolkit/chrome/toolkit/skin/classic/global/illustrations/no-connection.svg",
+  "action": "illus",
+  "piece": "unplugged",
+  "screen": "Error page: no connection / server not found"
+ },
+ {
+  "src": "browser/components/firefoxview/content/synced-tabs-error.svg",
+  "omni": "browser/chrome/browser/content/browser/firefoxview/synced-tabs-error.svg",
+  "action": "illus",
+  "piece": "unplugged",
+  "screen": "Tab View: sync error"
+ },
+ {
+  "src": "browser/components/firefoxview/content/history-empty.svg",
+  "omni": "browser/chrome/browser/content/browser/firefoxview/history-empty.svg",
+  "action": "illus",
+  "piece": "quiet",
+  "screen": "Tab View and sidebar: no history / nothing recently closed"
+ },
+ {
+  "src": "browser/themes/shared/identity-block/trustpanel-graphic-disabled.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/trustpanel-graphic-disabled.svg",
+  "action": "illus",
+  "piece": "trust-off",
+  "screen": "Site privacy panel: protections off for this site"
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/kit-in-circle.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/kit-in-circle.svg",
+  "action": "illus",
+  "piece": "quiet",
+  "screen": "New Tab and about:pdf messages (round spot)"
+ },
+ {
+  "src": "toolkit/themes/shared/illustrations/kit-in-circle.svg",
+  "omni": "toolkit/chrome/toolkit/skin/classic/global/illustrations/kit-in-circle.svg",
+  "action": "illus",
+  "piece": "quiet",
+  "screen": "about:pdf and messages (round spot)"
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/firefox.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/firefox.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "Settings, sidebar promo, developer tools: the browser itself"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/splash-logo.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/splash-logo.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "Onboarding splash"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/mr-settodefault.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/mr-settodefault.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "Message: make this your default browser"
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/br-set-default-fox-heart.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/br-set-default-fox-heart.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "Welcome: make this your default browser"
+ },
+ {
+  "src": "browser/components/aiwindow/ui/assets/set-default-onboarding.svg",
+  "omni": "browser/chrome/browser/content/browser/aiwindow/assets/set-default-onboarding.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "Smart window first run: set default"
+ },
+ {
+  "src": "browser/components/asrouter/content/assets/smiling-fox-icon.svg",
+  "omni": "browser/chrome/browser/content/browser/asrouter/assets/smiling-fox-icon.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "Message sender icon"
+ },
+ {
+  "src": "toolkit/themes/shared/extensions/line.svg",
+  "omni": "toolkit/chrome/toolkit/skin/classic/mozapps/extensions/line.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "Add-ons manager"
+ },
+ {
+  "src": "devtools/client/themes/images/aboutdebugging-firefox-release.svg",
+  "omni": "browser/chrome/devtools/skin/images/aboutdebugging-firefox-release.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "about:debugging: this browser"
+ },
+ {
+  "src": "devtools/client/themes/images/aboutdebugging-firefox-beta.svg",
+  "omni": "browser/chrome/devtools/skin/images/aboutdebugging-firefox-beta.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "about:debugging"
+ },
+ {
+  "src": "devtools/client/themes/images/aboutdebugging-firefox-aurora.svg",
+  "omni": "browser/chrome/devtools/skin/images/aboutdebugging-firefox-aurora.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "about:debugging"
+ },
+ {
+  "src": "devtools/client/themes/images/aboutdebugging-firefox-nightly.svg",
+  "omni": "browser/chrome/devtools/skin/images/aboutdebugging-firefox-nightly.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "about:debugging"
+ },
+ {
+  "src": "devtools/client/themes/images/fox-smiling.svg",
+  "omni": "browser/chrome/devtools/skin/images/fox-smiling.svg",
+  "action": "mark",
+  "piece": "mark",
+  "screen": "Developer tools (profiler, console)"
+ },
+ {
+  "src": "browser/themes/shared/sidebar/firefox.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/sidebar/firefox.svg",
+  "action": "mono",
+  "piece": "mark-mono",
+  "screen": "Sidebar: the browser (one colour, theme tinted)"
+ },
+ {
+  "src": "devtools/client/themes/images/browsers/firefox.svg",
+  "omni": "browser/chrome/devtools/skin/images/browsers/firefox.svg",
+  "action": "mono",
+  "piece": "mark-mono",
+  "screen": "Developer tools: browser list (one colour)"
+ },
+ {
+  "src": "browser/themes/shared/icons/window-firefox.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/window-firefox.svg",
+  "action": "mono",
+  "piece": "window-mono",
+  "screen": "Settings > Home: home content (16 px, one colour)"
+ },
+ {
+  "src": "browser/themes/shared/privatebrowsing/pbm-logo.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/privatebrowsing/pbm-logo.svg",
+  "action": "private",
+  "piece": "private-logo",
+  "screen": "Private window page: logo",
+  "scale": 1.16
+ },
+ {
+  "src": "browser/themes/shared/privatebrowsing/favicon.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/privatebrowsing/favicon.svg",
+  "action": "private-favicon",
+  "piece": "private-favicon",
+  "screen": "Private window tab icon (16 px)"
+ },
+ {
+  "src": "browser/themes/shared/fxa/avatar-fox.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/fxa/avatar-fox.svg",
+  "action": "copy",
+  "piece": "browser/themes/shared/fxa/avatar.svg",
+  "screen": "Account menu avatar"
+ },
+ {
+  "src": "browser/themes/shared/fxa/avatar-fox-circle.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/fxa/avatar-fox-circle.svg",
+  "action": "copy",
+  "piece": "browser/themes/shared/fxa/avatar-empty-circle.svg",
+  "screen": "Account menu avatar"
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/firefox-mascot-prop-paintbucket-rgb.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/firefox-mascot-prop-paintbucket-rgb.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/highlights/firefox-mascot-prop-paintbucket-rgb.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/highlights/firefox-mascot-prop-paintbucket-rgb.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/firefox-motion-head-pop-up-no-bg.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/firefox-motion-head-pop-up-no-bg.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/highlights/omc-newtab-follow.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/highlights/omc-newtab-follow.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/highlights/wallpaper-callout.png",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/highlights/wallpaper-callout.png",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/highlights/widget-non-worldcup.png",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/highlights/widget-non-worldcup.png",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/highlights/widget-worldcup.png",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/highlights/widget-worldcup.png",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/widgets-cta.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/widgets-cta.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/world-cup-widgets-cta.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/world-cup-widgets-cta.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/kit.png",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/kit.png",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/download-qr-code-var-a.png",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/download-qr-code-var-a.png",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/download-qr-code-var-b.png",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/download-qr-code-var-b.png",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/download-qr-code-var-c.png",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/download-qr-code-var-c.png",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/components/asrouter/content/assets/desktop-to-mobile-banner.svg",
+  "omni": "browser/chrome/browser/content/browser/asrouter/assets/desktop-to-mobile-banner.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/person-typing.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/person-typing.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/mr-kit-smart-window.svg",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/mr-kit-smart-window.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/components/aiwindow/ui/assets/smart-window-promo-default.svg",
+  "omni": "browser/chrome/browser/content/browser/aiwindow/assets/smart-window-promo-default.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/components/aiwindow/ui/assets/kit.svg",
+  "omni": "browser/chrome/browser/content/browser/aiwindow/assets/kit.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/themes/shared/preferences/fox-ai.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/preferences/fox-ai.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/themes/shared/sidebar/foxy.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/sidebar/foxy.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/components/ipprotection/assets/vpn-settings-get-started.svg",
+  "omni": "browser/chrome/browser/content/browser/ipprotection/assets/vpn-settings-get-started.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/fox-doodle-tail.png",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/fox-doodle-tail.png",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/fox-doodle-waving.gif",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/fox-doodle-waving.gif",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/components/aboutwelcome/assets/fox-doodle-waving-static.png",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/assets/fox-doodle-waving-static.png",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "browser/themes/shared/privatebrowsing/fox-tail.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/privatebrowsing/fox-tail.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": ""
+ },
+ {
+  "src": "devtools/client/themes/images/aboutdebugging-firefox-logo.svg",
+  "omni": "browser/chrome/devtools/skin/images/aboutdebugging-firefox-logo.svg",
+  "action": "mono",
+  "piece": "mark-mono",
+  "screen": "about:debugging sidebar: this browser (one colour)"
+ },
+ {
+  "src": "browser/themes/shared/icons/firefox-view.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/firefox-view.svg",
+  "action": "keep",
+  "piece": "",
+  "screen": "Tab View toolbar button: a plain box icon, no fox or logo in it"
+ },
+ {
+  "src": "browser/extensions/newtab/data/content/assets/highlights/firefox-wallpaper-desktop-hills-light-rgb.svg",
+  "omni": "browser/chrome/browser/builtin-addons/newtab/data/data/content/assets/highlights/firefox-wallpaper-desktop-hills-light-rgb.svg",
+  "action": "keep",
+  "piece": "",
+  "screen": "New Tab wallpaper thumbnail: hills and clouds, no fox or logo in it"
+ },
+ {
+  "src": "browser/base/content/logos/fxa-logo.svg",
+  "omni": "browser/chrome/browser/content/browser/logos/fxa-logo.svg",
+  "action": "glyph",
+  "piece": "account",
+  "screen": "Settings > Sync: the account picture (the name, Mozilla account, stays in text)"
+ },
+ {
+  "src": "browser/themes/shared/preferences/mozilla-logo.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/preferences/mozilla-logo.svg",
+  "action": "glyph",
+  "piece": "account",
+  "screen": "Settings > Sync: account line"
+ },
+ {
+  "src": "browser/themes/shared/preferences/mozilla-16.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/preferences/mozilla-16.svg",
+  "action": "glyph",
+  "piece": "grid",
+  "screen": "Settings: the More from Mozilla category icon"
+ },
+ {
+  "src": "devtools/client/themes/images/aboutdebugging-fenix.svg",
+  "omni": "browser/chrome/devtools/skin/images/aboutdebugging-fenix.svg",
+  "action": "glyph",
+  "piece": "phone",
+  "screen": "about:debugging: a connected Android device"
+ },
+ {
+  "src": "devtools/client/themes/images/aboutdebugging-fenix-nightly.svg",
+  "omni": "browser/chrome/devtools/skin/images/aboutdebugging-fenix-nightly.svg",
+  "action": "glyph",
+  "piece": "phone",
+  "screen": "about:debugging: a connected Android device"
+ },
+ {
+  "src": "browser/components/topsites/content/tippytop/images/addons-mozilla@2x.png",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/tippytop/images/addons-mozilla@2x.png",
+  "action": "blank",
+  "piece": "",
+  "screen": "New Tab top-site tile for addons.mozilla.org (the site's own icon shows instead)"
+ },
+ {
+  "src": "browser/components/topsites/content/tippytop/favicons/addons-mozilla.png",
+  "omni": "browser/chrome/browser/content/activity-stream/data/content/tippytop/favicons/addons-mozilla.png",
+  "action": "blank",
+  "piece": "",
+  "screen": "New Tab top-site favicon for addons.mozilla.org"
+ },
+ {
+  "src": "browser/components/asrouter/content/assets/hero-relay-email-masks.svg",
+  "omni": "browser/chrome/browser/content/browser/asrouter/assets/hero-relay-email-masks.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Message: Relay promotion"
+ },
+ {
+  "src": "browser/components/privatebrowsing/content/assets/focus-logo.svg",
+  "omni": "browser/chrome/browser/content/browser/assets/focus-logo.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Message: Firefox Focus promotion"
+ },
+ {
+  "src": "browser/components/privatebrowsing/content/assets/focus-promo.png",
+  "omni": "browser/chrome/browser/content/browser/assets/focus-promo.png",
+  "action": "blank",
+  "piece": "",
+  "screen": "Message: Firefox Focus promotion"
+ },
+ {
+  "src": "browser/components/privatebrowsing/content/assets/focus-qr-code.svg",
+  "omni": "browser/chrome/browser/content/browser/assets/focus-qr-code.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Message: Firefox Focus download code"
+ },
+ {
+  "src": "browser/components/privatebrowsing/content/assets/klar-qr-code.svg",
+  "omni": "browser/chrome/browser/content/browser/assets/klar-qr-code.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Message: Firefox Klar download code"
+ },
+ {
+  "src": "browser/components/privatebrowsing/content/assets/moz-vpn.svg",
+  "omni": "browser/chrome/browser/content/browser/assets/moz-vpn.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Message: Mozilla VPN promotion"
+ },
+ {
+  "src": "browser/components/privatebrowsing/content/assets/vpn-logo.svg",
+  "omni": "browser/chrome/browser/content/browser/assets/vpn-logo.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "App menu and Settings: Mozilla VPN"
+ },
+ {
+  "src": "browser/components/ipprotection/assets/cfr-mozilla-vpn-dark.svg",
+  "omni": "browser/chrome/browser/content/browser/ipprotection/assets/cfr-mozilla-vpn-dark.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Callout: Mozilla VPN"
+ },
+ {
+  "src": "browser/components/ipprotection/assets/cfr-mozilla-vpn-light.svg",
+  "omni": "browser/chrome/browser/content/browser/ipprotection/assets/cfr-mozilla-vpn-light.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Callout: Mozilla VPN"
+ },
+ {
+  "src": "browser/components/ipprotection/assets/cfr-vpn-bandwith-reset-dark.svg",
+  "omni": "browser/chrome/browser/content/browser/ipprotection/assets/cfr-vpn-bandwith-reset-dark.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Callout: Mozilla VPN"
+ },
+ {
+  "src": "browser/components/ipprotection/assets/cfr-vpn-bandwith-reset-light.svg",
+  "omni": "browser/chrome/browser/content/browser/ipprotection/assets/cfr-vpn-bandwith-reset-light.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Callout: Mozilla VPN"
+ },
+ {
+  "src": "browser/components/ipprotection/assets/mozilla-vpn-promo.svg",
+  "omni": "browser/chrome/browser/content/browser/ipprotection/assets/mozilla-vpn-promo.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Mozilla VPN promotion"
+ },
+ {
+  "src": "browser/base/content/logos/lockwise.svg",
+  "omni": "browser/chrome/browser/content/browser/logos/lockwise.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Protections dashboard: Lockwise"
+ },
+ {
+  "src": "browser/base/content/logos/monitor.svg",
+  "omni": "browser/chrome/browser/content/browser/logos/monitor.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Protections dashboard and app menu: Mozilla Monitor"
+ },
+ {
+  "src": "browser/base/content/logos/relay.svg",
+  "omni": "browser/chrome/browser/content/browser/logos/relay.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Protections dashboard: Relay"
+ },
+ {
+  "src": "browser/base/content/logos/vpn.svg",
+  "omni": "browser/chrome/browser/content/browser/logos/vpn.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Protections dashboard: Mozilla VPN"
+ },
+ {
+  "src": "browser/base/content/logos/vpn-promo-logo.svg",
+  "omni": "browser/chrome/browser/content/browser/logos/vpn-promo-logo.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Mozilla VPN promotion"
+ },
+ {
+  "src": "browser/base/content/logos/send.svg",
+  "omni": "browser/chrome/browser/content/browser/logos/send.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Firefox Send (a retired service)"
+ },
+ {
+  "src": "browser/components/preferences/more-from-mozilla-qr-code-simple.svg",
+  "omni": "browser/chrome/browser/content/browser/preferences/more-from-mozilla-qr-code-simple.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Settings > More from Mozilla: download code"
+ },
+ {
+  "src": "browser/themes/shared/fxa/monitor.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/fxa/monitor.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "App menu: Mozilla Monitor"
+ },
+ {
+  "src": "browser/themes/shared/preferences/monitor-logo.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/preferences/monitor-logo.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Settings > More from Mozilla: Monitor"
+ },
+ {
+  "src": "browser/themes/shared/preferences/relay-logo.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/preferences/relay-logo.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Settings > More from Mozilla: Relay"
+ },
+ {
+  "src": "browser/themes/shared/preferences/solo-ai-logo.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/preferences/solo-ai-logo.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Settings > More from Mozilla: Solo"
+ },
+ {
+  "src": "browser/themes/shared/preferences/thunderbird-color-16.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/preferences/thunderbird-color-16.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Settings > More from Mozilla: Thunderbird"
+ },
+ {
+  "src": "browser/themes/shared/preferences/vpn-logo.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/preferences/vpn-logo.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Settings > More from Mozilla: Mozilla VPN"
+ },
+ {
+  "src": "browser/themes/shared/preferences/mdn-logo.svg",
+  "omni": "browser/chrome/browser/skin/classic/browser/preferences/mdn-logo.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Settings: MDN logo"
+ },
+ {
+  "src": "devtools/client/themes/images/mdn.svg",
+  "omni": "browser/chrome/devtools/skin/images/mdn.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "Developer tools: MDN logo beside \"Learn more\" links"
+ },
+ {
+  "src": "toolkit/themes/shared/icons/mdn.svg",
+  "omni": "toolkit/chrome/toolkit/skin/classic/global/icons/mdn.svg",
+  "action": "blank",
+  "piece": "",
+  "screen": "MDN logo beside \"Learn more\" links"
+ },
+ {
+  "src": "toolkit/components/ml/content/mozilla-logo.webp",
+  "omni": "toolkit/chrome/toolkit/content/global/ml/mozilla-logo.webp",
+  "action": "blank",
+  "piece": "",
+  "screen": "AI model manager: Mozilla as a model publisher"
+ }
+]

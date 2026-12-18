@@ -1,0 +1,92 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 436.4 120"><style>.w{color:#0A1F4A}@media (prefers-color-scheme:dark){.w{color:#F2F4FA}}</style><svg x="0" y="0" width="120" height="120" viewBox="0 0 1024 1024" preserveAspectRatio="xMidYMid meet" overflow="visible"><g >
+  <defs>
+    <path id="n52-face" d="M425 130 C476 79 548 79 599 130 L878 409
+      C911 442 929 474 929 506 C929 539 911 572 878 605
+      L599 860 C545 910 479 911 425 860 L146 596
+      C112 564 95 532 95 500 C95 468 112 436 146 403 Z"/>
+    <path id="n52-body" d="M425 130 C476 79 548 79 599 130 L878 409
+      C911 442 929 474 929 506 V535 C929 568 911 601 878 634
+      L599 889 C545 939 479 940 425 889 L146 625
+      C112 593 95 561 95 529 V500 C95 468 112 436 146 403 Z"/>
+    <path id="n52-gold-face" d="M560 65 C537 176 530 350 501 546
+      C385 518 240 474 86 418 L59 70 Z"/>
+    <clipPath id="n52-face-clip"><use xlink:href="#n52-face"/></clipPath>
+    <clipPath id="n52-body-clip"><use xlink:href="#n52-body"/></clipPath>
+
+    <linearGradient id="n52-gold" x1="270" y1="221" x2="512" y2="530" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFE85F"/>
+      <stop offset=".48" stop-color="#FFD629"/>
+      <stop offset="1" stop-color="#FFBD0A"/>
+    </linearGradient>
+    <linearGradient id="n52-amber" x1="618" y1="197" x2="782" y2="563" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFB719"/>
+      <stop offset=".7" stop-color="#FF9508"/>
+      <stop offset="1" stop-color="#FA7D06"/>
+    </linearGradient>
+    <linearGradient id="n52-orange" x1="230" y1="428" x2="370" y2="836" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFA117"/>
+      <stop offset=".52" stop-color="#FF7B10"/>
+      <stop offset="1" stop-color="#F34B09"/>
+    </linearGradient>
+    <linearGradient id="n52-ember" x1="711" y1="545" x2="642" y2="900" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF511A"/>
+      <stop offset=".6" stop-color="#EF2D10"/>
+      <stop offset="1" stop-color="#D91C09"/>
+    </linearGradient>
+    <linearGradient id="n52-side" x1="116" y1="549" x2="902" y2="744" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#DB4608"/>
+      <stop offset=".59" stop-color="#B32209"/>
+      <stop offset="1" stop-color="#901809"/>
+    </linearGradient>
+    <linearGradient id="n52-navy" x1="281" y1="548" x2="315" y2="688" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#112D60"/>
+      <stop offset=".46" stop-color="#0A1F4A"/>
+      <stop offset="1" stop-color="#06142F"/>
+    </linearGradient>
+    <linearGradient id="n52-underside" x1="468" y1="616" x2="865" y2="482" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1B457D"/>
+      <stop offset=".26" stop-color="#518CC2"/>
+      <stop offset=".48" stop-color="#2F619A"/>
+      <stop offset=".79" stop-color="#16345F"/>
+      <stop offset="1" stop-color="#091A3D"/>
+    </linearGradient>
+    <radialGradient id="n52-gold-light" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(437 174) rotate(-43) scale(127 66)">
+      <stop stop-color="#FFF1BC" stop-opacity=".21"/>
+      <stop offset=".5" stop-color="#FFF1BC" stop-opacity=".09"/>
+      <stop offset="1" stop-color="#FFF1BC" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="n52-lift" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(549 608) rotate(-19) scale(182 49)">
+      <stop stop-color="#681E0D" stop-opacity=".26"/>
+      <stop offset=".55" stop-color="#681E0D" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#681E0D" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <use xlink:href="#n52-body" fill="url(#n52-side)"/>
+  <g clip-path="url(#n52-body-clip)" fill="#071632">
+    <path d="M149.4 591 L240 677 V744 H149.4 Z"/>
+    <path d="M922.6 506 H980 V585 H922.6 Z"/>
+  </g>
+
+  <g clip-path="url(#n52-face-clip)">
+    <use xlink:href="#n52-face" fill="url(#n52-amber)"/>
+    <use xlink:href="#n52-gold-face" fill="url(#n52-gold)"/>
+    <path fill="url(#n52-orange)" d="M86 418 C240 474 385 518 501 546
+      C532 662 512 804 480 940 H60 Z"/>
+    <path fill="url(#n52-ember)" d="M501 546 C661 517 831 486 968 492
+      V945 H479 C512 804 532 662 501 546 Z"/>
+    <use xlink:href="#n52-gold-face" fill="url(#n52-gold-light)"/>
+    <use xlink:href="#n52-face" fill="url(#n52-lift)"/>
+    <path fill="url(#n52-navy)" d="M75 650 C177 563 323 524 443 539
+      C499 546 522 539 552 520 L619 550
+      C550 579 497 619 424 635 C328 663 237 662 132 754 Z"/>
+    <path fill="url(#n52-underside)" d="M424 635 C495 607 515 516 613 491
+      C720 464 837 477 917 401 L1007 477
+      C895 604 735 559 630 574 C541 585 489 624 424 635 Z"/>
+  </g>
+</g></svg><g class="w" transform="translate(146 28.0) scale(0.8)"><g fill="currentColor" transform="scale(1.06875) translate(-15.029 -76.269)"><path d="m 48.720703,150.97656 c 17.96875,0 30.859375,-11.57226 30.859375,-30.27343 v -8.74024 H 50.136719 v 10.25391 h 16.796875 c -0.244141,10.44922 -7.226563,17.08984 -18.164063,17.08984 -12.255859,0 -20.654297,-9.22852 -20.654297,-25.68359 0,-16.503909 8.59375,-25.683597 20.361328,-25.683597 8.837891,0 14.794922,4.785156 17.138672,12.548827 H 78.945312 C 76.699219,86.181641 64.345703,76.269531 48.330078,76.269531 c -19.042969,0 -33.300781,14.013672 -33.300781,37.451169 0,22.99805 13.623047,37.25586 33.691406,37.25586 z"/><path d="M 104.33594,77.246094 H 91.640625 V 150 h 12.695315 z"/><path d="m 141.49414,151.12305 c 15.91797,0 26.12305,-11.32813 26.12305,-28.125 0,-16.99219 -10.20508,-28.271488 -26.12305,-28.271488 -15.91797,0 -26.07422,11.279298 -26.07422,28.271488 0,16.79687 10.15625,28.125 26.07422,28.125 z m 0,-10.30274 c -8.83789,0 -13.13477,-7.91015 -13.13477,-17.87109 0,-10.05859 4.29688,-17.91992 13.13477,-17.91992 8.88672,0 13.23242,7.86133 13.23242,17.91992 0,9.96094 -4.3457,17.87109 -13.23242,17.87109 z"/><path d="m 179.28711,150 h 13.03711 v -26.70898 h 13.57422 L 220.20508,150 h 14.59961 L 219.0332,121.09375 c 8.59375,-3.41797 13.08594,-10.69336 13.08594,-20.55664 0,-13.867188 -8.88672,-23.291016 -25.63477,-23.291016 h -27.19726 z m 13.03711,-37.5 V 88.183594 h 12.1582 c 9.91211,0 14.30664,4.589843 14.30664,12.353516 0,7.71484 -4.39453,11.96289 -14.20898,11.96289 z"/><path d="m 266.78711,151.12305 c 12.1582,0 20.6543,-5.81055 23.29101,-14.64844 l -11.66992,-2.39258 c -1.70898,4.63867 -5.9082,7.08008 -11.47461,7.08008 -8.15429,0 -13.67187,-5.17578 -14.01367,-14.89258 h 37.98828 v -4.0039 c 0,-19.14063 -11.62109,-27.539068 -24.95117,-27.539068 -15.625,0 -25.68359,11.523438 -25.68359,28.320318 0,17.08984 10.05859,28.07617 26.51367,28.07617 z m -13.81836,-33.4961 c 0.58594,-7.27539 5.27344,-12.93945 13.03711,-12.93945 7.56836,0 11.81641,5.12695 12.54883,12.93945 z"/><path d="m 315.41992,150 h 14.20899 L 350.03906,95.410156 H 336.5625 l -9.91211,29.687504 c -1.61133,4.83398 -2.7832,9.71679 -3.95508,14.64843 -1.2207,-4.98047 -2.4414,-9.81445 -4.05273,-14.64843 l -9.96094,-29.687504 h -13.57422 z"/></g></g></svg>

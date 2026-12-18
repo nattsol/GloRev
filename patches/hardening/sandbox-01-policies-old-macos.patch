@@ -1,0 +1,745 @@
+Subject: [hardening] Sandbox policies that compile and confine on OS X 10.9 to macOS 10.14
+
+What: Adds back, to the macOS Seatbelt policies of every sandboxed process type
+  (content, RDD media decoding, GPU, socket, utility, media plugin), the
+  version conditions Mozilla carried while it supported these releases, and
+  guards the rules Mozilla added after it stopped supporting them:
+  - names older releases do not define (nvram*, iokit-get-properties,
+    file-map-executable, vnode-type) are used only under (defined? ...), with
+    the file-read* fallbacks Firefox 115 ESR had;
+  - 10.9: every sysctl read allowed (no sysctl-name filter there),
+    com.apple.xpcd for video decoding, the TCSM sysctl write skipped;
+  - 10.11 and earlier: com.apple.FontServer and the font-file read rule (the
+    font server issues no sandbox extensions for fonts there);
+  - 10.12 and earlier: no xpc-service-name rules (10.13+); 10.13 and earlier:
+    no MTLCompilerService; 10.12 and earlier: no AudioComponentRegistrar;
+  - rules that never ran below 10.15 (with-filter and
+    iokit-registry-entry-class blocks, display-property writes in the GPU
+    policy) apply on 10.15 and later only.
+  Sandbox.mm passes MAC_OS_VERSION to the socket policy, which now needs it.
+  The sandbox test helper looks for Console.app where it lives before 10.15.
+Why an old macOS needs it: Seatbelt compiles a policy when each child process
+  starts; one name the running system does not define makes
+  sandbox_init_with_parameters fail and Firefox ends the child on purpose. The
+  stock 153 policies name xpc-service-name, with-filter and others that
+  OS X 10.10 lacks, so without this patch a sandboxed build cannot open a tab
+  there. Momiji builds without the OS sandbox (--disable-sandbox).
+OS versions: 10.9 to 10.14. On 10.15 and later every policy evaluates to
+  exactly Mozilla's rules (checked: tests/sandbox/sbpl.py same, every process
+  type and parameter variant, at 10.15, 11, 13, 15 and 26).
+Origin: Mozilla's own removals, reversed: bug 1648838 (hg 58988e076648,
+  2020-07-01, 10.9 to 10.11 rules) and bug 1845793 (hg 3bd354839304,
+  2023-08-04, 10.12 to 10.14 rules); Firefox 78.15 ESR and 115.18 ESR policy
+  text. Replaces Momiji's security/sandbox edits (commit 2f997ded73), which are
+  not carried: they widen content and socket rules on every macOS version and
+  copy WebKit's NPAPI-plugin profile (about 45 extra system services) into the
+  RDD policy below 10.15.
+Security-relevant: yes. It is what lets the operating-system sandbox be on.
+  Every rule it adds below 10.15 is one Mozilla shipped for that release, except
+  the two font rules in the GPU policy (the content policy's, applied to the
+  GPU process, which Mozilla began sandboxing only after dropping 10.14).
+How to tell it works: tests/sandbox/sbpl.py check (each policy uses only names
+  proven on each version); tests/sandbox/compile-on-target.sh on the Mac
+  (every policy compiles with sandbox-exec); about:support shows
+  "Effective Content Process Sandbox Level" 3; tests/sandbox/probe.py reports
+  every child process sandboxed and the confinement checks denied.
+---
+diff --git a/security/sandbox/common/test/SandboxTestingChildTests.h b/security/sandbox/common/test/SandboxTestingChildTests.h
+index 66a05f9..3791e07 100644
+--- a/security/sandbox/common/test/SandboxTestingChildTests.h
++++ b/security/sandbox/common/test/SandboxTestingChildTests.h
+@@ -8,6 +8,9 @@
+ #include "SandboxTestingChild.h"
+ 
+ #include "mozilla/ipc/UtilityProcessSandboxing.h"
++#ifdef XP_MACOSX
++#  include "nsCocoaFeatures.h"
++#endif
+ #include "nsXULAppAPI.h"
+ 
+ #ifdef XP_UNIX
+@@ -290,7 +293,12 @@ void RunMacTestLaunchProcess(SandboxTestingChild* child,
+   });
+ 
+   // Test that launching an application using LSOpenCFURLRef fails
+-  char* uri = const_cast<char*>("/System/Applications/Utilities/Console.app");
++  // Console.app moved to /System/Applications in macOS 10.15.
++  const bool onCatalinaOrLater = nsCocoaFeatures::macOSVersionMajor() > 10 ||
++                                 nsCocoaFeatures::macOSVersionMinor() >= 15;
++  char* uri = const_cast<char*>(
++      onCatalinaOrLater ? "/System/Applications/Utilities/Console.app"
++                        : "/Applications/Utilities/Console.app");
+   CFStringRef filePath = ::CFStringCreateWithCString(kCFAllocatorDefault, uri,
+                                                      kCFStringEncodingUTF8);
+   CFURLRef urlRef = ::CFURLCreateWithFileSystemPath(
+diff --git a/security/sandbox/mac/Sandbox.mm b/security/sandbox/mac/Sandbox.mm
+index 9626c7d..9a84fd3 100644
+--- a/security/sandbox/mac/Sandbox.mm
++++ b/security/sandbox/mac/Sandbox.mm
+@@ -358,6 +358,9 @@ bool StartMacSandbox(MacSandboxInfo const& aInfo, std::string& aErrorMessage) {
+       params.push_back("CRASH_PORT");
+       params.push_back(aInfo.crashServerPort.c_str());
+     }
++    // The socket policy gates one rule on the macOS version (10.9 support).
++    params.push_back("MAC_OS_VERSION");
++    params.push_back(combinedVersion.c_str());
+     params.push_back("HOME_PATH");
+     params.push_back(getenv("HOME"));
+   } else if (aInfo.type == MacSandboxType_GMP) {
+diff --git a/security/sandbox/mac/SandboxPolicyContent.h b/security/sandbox/mac/SandboxPolicyContent.h
+index a256f6a..88ce3e5 100644
+--- a/security/sandbox/mac/SandboxPolicyContent.h
++++ b/security/sandbox/mac/SandboxPolicyContent.h
+@@ -39,21 +39,33 @@ static const char SandboxPolicyContent[] = R"SANDBOX_LITERAL(
+   (moz-deny default)
+   ; These are not included in (deny default)
+   (moz-deny process-info*)
+-  (moz-deny nvram*)
+-  (moz-deny iokit-get-properties)
+-  (moz-deny file-map-executable)
++  ; macOS 10.14 and earlier: guarded as Firefox 115 ESR did (bug 1845793).
++  ; This isn't available in some older macOS releases.
++  (if (defined? 'nvram*)
++    (moz-deny nvram*))
++  ; The next two properties both require macOS 10.10+
++  (if (defined? 'iokit-get-properties)
++    (moz-deny iokit-get-properties))
++  (if (defined? 'file-map-executable)
++    (moz-deny file-map-executable))
+ 
+   (if (string=? should-log "TRUE")
+     (debug deny))
+ 
+-  (if (string=? isRosettaTranslated "TRUE")
+-    (allow file-map-executable (subpath "/private/var/db/oah")))
+-
+-  (allow file-map-executable file-read*
+-    (subpath "/System")
+-    (subpath "/usr/lib")
+-    (subpath "/Library/GPUBundles")
+-    (subpath appPath))
++  (if (defined? 'file-map-executable)
++    (begin
++      (if (string=? isRosettaTranslated "TRUE")
++        (allow file-map-executable (subpath "/private/var/db/oah")))
++      (allow file-map-executable file-read*
++        (subpath "/System")
++        (subpath "/usr/lib")
++        (subpath "/Library/GPUBundles")
++        (subpath appPath)))
++    (allow file-read*
++        (subpath "/System")
++        (subpath "/usr/lib")
++        (subpath "/Library/GPUBundles")
++        (subpath appPath)))
+ 
+   ; Allow read access to standard system paths.
+   (allow file-read*
+@@ -91,6 +103,10 @@ static const char SandboxPolicyContent[] = R"SANDBOX_LITERAL(
+   ; Needed for things like getpriority()/setpriority()
+   (allow process-info-pidinfo process-info-setcontrol (target self))
+ 
++  ; macOS 10.9 does not support the |sysctl-name| predicate, so unfortunately
++  ; we need to allow all sysctl-reads there (Firefox 78 ESR, bug 1648838).
++  (if (<= macosVersion 1009)
++    (allow sysctl-read)
+   (allow sysctl-read
+     (sysctl-name-regex #"^sysctl\.")
+     (sysctl-name "kern.ostype")
+@@ -140,9 +156,10 @@ static const char SandboxPolicyContent[] = R"SANDBOX_LITERAL(
+     (sysctl-name "machdep.cpu.model")
+     (sysctl-name "machdep.cpu.stepping")
+     (sysctl-name "debug.intel.gstLevelGST")
+-    (sysctl-name "debug.intel.gstLoaderControl"))
+-  (allow sysctl-write
+-    (sysctl-name "kern.tcsm_enable"))
++    (sysctl-name "debug.intel.gstLoaderControl")))
++  (if (> macosVersion 1009)
++    (allow sysctl-write
++      (sysctl-name "kern.tcsm_enable")))
+ 
+   (define (home-regex home-relative-regex)
+     (regex (string-append "^" (regex-quote home-path) home-relative-regex)))
+@@ -172,10 +189,15 @@ static const char SandboxPolicyContent[] = R"SANDBOX_LITERAL(
+     (global-name "com.apple.coreservices.launchservicesd")
+     (global-name "com.apple.lsd.mapdb"))
+ 
+-  (allow mach-lookup
+-    ; bug 1392988
+-    (xpc-service-name "com.apple.coremedia.videodecoder")
+-    (xpc-service-name "com.apple.coremedia.videoencoder"))
++  (if (>= macosVersion 1013)
++    (allow mach-lookup
++      ; bug 1392988
++      (xpc-service-name "com.apple.coremedia.videodecoder")
++      (xpc-service-name "com.apple.coremedia.videoencoder")))
++
++  ; bug 1312273 (macOS 10.9 only; Firefox 78 ESR)
++  (if (= macosVersion 1009)
++    (allow mach-lookup (global-name "com.apple.xpcd")))
+ 
+   (if (>= macosVersion 1100)
+     (allow mach-lookup
+@@ -203,14 +225,15 @@ static const char SandboxPolicyContent[] = R"SANDBOX_LITERAL(
+       (iokit-property "IOVARendererID")
+       (iokit-property "MetalPluginName")
+       (iokit-property "MetalPluginClassName")))
+-  ; bug 1893921
+-  (if (defined? 'iokit-get-properties)
++  ; bug 1893921 (macOS 10.15 and later only: these rules never ran on
++  ; earlier releases, which may lack with-filter and iokit-registry-entry-class)
++  (if (and (>= macosVersion 1015) (defined? 'iokit-get-properties))
+     (with-filter (iokit-registry-entry-class "IOPlatformDevice")
+       (allow iokit-get-properties
+         (iokit-property "product-id")
+         (iokit-property "IORegistryEntryPropertyKeys")
+         (iokit-property "ean-storage-present"))))
+-  (if (defined? 'iokit-get-properties)
++  (if (and (>= macosVersion 1015) (defined? 'iokit-get-properties))
+     (with-filter (iokit-registry-entry-class "IOService")
+       (allow iokit-get-properties
+         (iokit-property "housing-color")
+@@ -251,14 +274,25 @@ static const char SandboxPolicyContent[] = R"SANDBOX_LITERAL(
+       (home-subpath "/Library/Input Methods")
+       (home-subpath "/Library/Spelling"))
+ 
+-  (when testingReadPath1
+-    (allow file-read* file-map-executable (subpath testingReadPath1)))
+-  (when testingReadPath2
+-    (allow file-read* file-map-executable (subpath testingReadPath2)))
+-  (when testingReadPath3
+-    (allow file-read* file-map-executable (subpath testingReadPath3)))
+-  (when testingReadPath4
+-    (allow file-read* file-map-executable (subpath testingReadPath4)))
++  (if (defined? 'file-map-executable)
++    (begin
++      (when testingReadPath1
++        (allow file-read* file-map-executable (subpath testingReadPath1)))
++      (when testingReadPath2
++        (allow file-read* file-map-executable (subpath testingReadPath2)))
++      (when testingReadPath3
++        (allow file-read* file-map-executable (subpath testingReadPath3)))
++      (when testingReadPath4
++        (allow file-read* file-map-executable (subpath testingReadPath4))))
++    (begin
++      (when testingReadPath1
++        (allow file-read* (subpath testingReadPath1)))
++      (when testingReadPath2
++        (allow file-read* (subpath testingReadPath2)))
++      (when testingReadPath3
++        (allow file-read* (subpath testingReadPath3)))
++      (when testingReadPath4
++        (allow file-read* (subpath testingReadPath4)))))
+ 
+   ; bug 1692220
+   (when userCacheDir
+@@ -319,8 +353,10 @@ static const char SandboxPolicyContent[] = R"SANDBOX_LITERAL(
+   (allow user-preference-read (preference-domain "com.apple.opengl"))
+   (allow user-preference-read (preference-domain "com.nvidia.OpenGL"))
+   (allow mach-lookup
+-      (global-name "com.apple.cvmsServ")
+-      (global-name "com.apple.MTLCompilerService"))
++      (global-name "com.apple.cvmsServ"))
++  (if (>= macosVersion 1014)
++    (allow mach-lookup
++      (global-name "com.apple.MTLCompilerService")))
+   (allow iokit-open
+       (iokit-connection "IOAccelerator")
+       (iokit-user-client-class "IOAccelerationUserClient")
+@@ -352,9 +388,30 @@ static const char SandboxPolicyContent[] = R"SANDBOX_LITERAL(
+   (allow mach-lookup
+     (global-name "com.apple.fonts")
+     (global-name "com.apple.FontObjectsServer"))
++  (if (<= macosVersion 1011)
++    (allow mach-lookup (global-name "com.apple.FontServer")))
+ 
+-  ; bug 1565575
+-  (allow mach-lookup (global-name "com.apple.audio.AudioComponentRegistrar"))
++  ; Fonts
++  ; Workaround for sandbox extensions not being automatically
++  ; issued for fonts on 10.11 and earlier versions (bug 1460917).
++  (if (<= macosVersion 1011)
++    (allow file-read*
++      (regex #"\.[oO][tT][fF]$"          ; otf
++             #"\.[tT][tT][fF]$"          ; ttf
++             #"\.[tT][tT][cC]$"          ; ttc
++             #"\.[oO][tT][cC]$"          ; otc
++             #"\.[dD][fF][oO][nN][tT]$") ; dfont
++      (home-subpath "/Library/FontCollections")
++      (home-subpath "/Library/Application Support/Adobe/CoreSync/plugins/livetype")
++      (home-subpath "/Library/Application Support/FontAgent")
++      (home-subpath "/Library/Extensis/UTC") ; bug 1469657
++      (subpath "/Library/Extensis/UTC")      ; bug 1469657
++      (regex #"\.fontvault/")
++      (home-subpath "/FontExplorer X/Font Library")))
++
++  ; bug 1565575 (macOS 10.13 and later; Firefox 115 ESR)
++  (if (>= macosVersion 1013)
++    (allow mach-lookup (global-name "com.apple.audio.AudioComponentRegistrar")))
+ )SANDBOX_LITERAL";
+ 
+ // These are additional rules that are added to the content process rules for
+diff --git a/security/sandbox/mac/SandboxPolicyGMP.h b/security/sandbox/mac/SandboxPolicyGMP.h
+index 6335c84..e17172b 100644
+--- a/security/sandbox/mac/SandboxPolicyGMP.h
++++ b/security/sandbox/mac/SandboxPolicyGMP.h
+@@ -30,28 +30,48 @@ static const char SandboxPolicyGMP[] = R"SANDBOX_LITERAL(
+   (moz-deny default)
+   ; These are not included in (deny default)
+   (moz-deny process-info*)
+-  (moz-deny nvram*)
+-  (moz-deny file-map-executable)
++  ; macOS 10.14 and earlier: guarded as Firefox 115 ESR did (bug 1845793).
++  ; This isn't available in some older macOS releases.
++  (if (defined? 'nvram*)
++    (moz-deny nvram*))
++  ; This property requires macOS 10.10+
++  (if (defined? 'file-map-executable)
++    (moz-deny file-map-executable))
+   (allow process-info-pidinfo (target self))
+ 
+   ; Needed for things like getpriority()/setpriority()/pthread_setname()
+   (allow process-info-pidinfo process-info-setcontrol (target self))
+ 
+-  (if (string=? isRosettaTranslated "TRUE")
+-    (allow file-map-executable (subpath "/private/var/db/oah")))
+-
+-  (allow file-map-executable file-read*
+-    (subpath "/System/Library")
+-    (subpath "/usr/lib")
+-    (subpath plugin-path)
+-    (subpath app-path))
+-
+-  (when plugin-binary-path
+-    (allow file-read* file-map-executable (subpath plugin-binary-path)))
+-  (when testingReadPath1
+-    (allow file-read* file-map-executable (subpath testingReadPath1)))
+-  (when testingReadPath2
+-    (allow file-read* file-map-executable (subpath testingReadPath2)))
++  (if (defined? 'file-map-executable)
++    (begin
++      (if (string=? isRosettaTranslated "TRUE")
++        (allow file-map-executable (subpath "/private/var/db/oah")))
++      (allow file-map-executable file-read*
++        (subpath "/System/Library")
++        (subpath "/usr/lib")
++        (subpath plugin-path)
++        (subpath app-path)))
++    (allow file-read*
++      (subpath "/System/Library")
++      (subpath "/usr/lib")
++      (subpath plugin-path)
++      (subpath app-path)))
++
++  (if (defined? 'file-map-executable)
++    (begin
++      (when plugin-binary-path
++        (allow file-read* file-map-executable (subpath plugin-binary-path)))
++      (when testingReadPath1
++        (allow file-read* file-map-executable (subpath testingReadPath1)))
++      (when testingReadPath2
++        (allow file-read* file-map-executable (subpath testingReadPath2))))
++    (begin
++      (when plugin-binary-path
++        (allow file-read* (subpath plugin-binary-path)))
++      (when testingReadPath1
++        (allow file-read* (subpath testingReadPath1)))
++      (when testingReadPath2
++        (allow file-read* (subpath testingReadPath2)))))
+ 
+   (if (string? crashPort)
+     (allow mach-lookup (global-name crashPort)))
+diff --git a/security/sandbox/mac/SandboxPolicyGPU.h b/security/sandbox/mac/SandboxPolicyGPU.h
+index 99ea2f4..f72ca4e 100644
+--- a/security/sandbox/mac/SandboxPolicyGPU.h
++++ b/security/sandbox/mac/SandboxPolicyGPU.h
+@@ -27,18 +27,31 @@ static const char SandboxPolicyGPU[] = R"SANDBOX_LITERAL(
+ 
+   (moz-deny default)
+   (moz-deny process-info*)
+-  (moz-deny nvram*)
+-  (moz-deny iokit-get-properties)
+-  (moz-deny file-map-executable)
++  ; Mozilla sandboxes the GPU process only on macOS 10.15 and later (bug
++  ; 1974546). Every rule below that uses a name older releases may lack is
++  ; guarded, so that 10.10 to 10.14 evaluate a policy they can compile and
++  ; 10.15 and later evaluate Mozilla's rules unchanged.
++  (if (defined? 'nvram*)
++    (moz-deny nvram*))
++  (if (defined? 'iokit-get-properties)
++    (moz-deny iokit-get-properties))
++  (if (defined? 'file-map-executable)
++    (moz-deny file-map-executable))
+ 
+   (allow process-info-pidinfo process-info-setcontrol (target self))
+   (allow user-preference-read)
+   (allow file-read-metadata (subpath "/"))
+-  (allow file-map-executable file-read*
+-    (subpath "/System")
+-    (subpath "/usr/lib")
+-    (subpath "/Library/GPUBundles")
+-    (subpath appPath))
++  (if (defined? 'file-map-executable)
++    (allow file-map-executable file-read*
++      (subpath "/System")
++      (subpath "/usr/lib")
++      (subpath "/Library/GPUBundles")
++      (subpath appPath))
++    (allow file-read*
++      (subpath "/System")
++      (subpath "/usr/lib")
++      (subpath "/Library/GPUBundles")
++      (subpath appPath)))
+ 
+   (allow signal (target self))
+   (allow file-read*
+@@ -49,6 +62,9 @@ static const char SandboxPolicyGPU[] = R"SANDBOX_LITERAL(
+   (if (string? crashPort)
+     (allow mach-lookup (global-name crashPort)))
+ 
++  ; macOS 10.9 does not support the |sysctl-name| predicate.
++  (if (<= macosVersion 1009)
++    (allow sysctl-read)
+   (allow sysctl-read
+     (sysctl-name-regex #"^sysctl\.")
+     (sysctl-name "kern.ostype")
+@@ -112,7 +128,7 @@ static const char SandboxPolicyGPU[] = R"SANDBOX_LITERAL(
+     (sysctl-name "hw.perflevel1.l1dcachesize")
+     (sysctl-name "hw.perflevel1.l2cachesize")
+     (sysctl-name "hw.perflevel1.cpusperl2")
+-    (sysctl-name "hw.perflevel1.name"))
++    (sysctl-name "hw.perflevel1.name")))
+ 
+   (allow mach-lookup
+     (global-name "com.apple.system.opendirectoryd.libinfo")
+@@ -152,16 +168,21 @@ static const char SandboxPolicyGPU[] = R"SANDBOX_LITERAL(
+   (allow file-read* (subpath "/private/var/db/CVMS"))
+ 
+   ; Allow creation of the bundle ID cache directory and files within.
+-  (allow file-read* file-write*
+-    (require-all
+-      (require-not (vnode-type SYMLINK))
++  ; vnode-type is not defined on every older macOS release (Safari 8 on
++  ; 10.10 guards it the same way).
++  (if (defined? 'vnode-type)
++    (allow file-read* file-write*
++      (require-all
++        (require-not (vnode-type SYMLINK))
++        (subpath bundleIDCacheDir)))
++    (allow file-read* file-write*
+       (subpath bundleIDCacheDir)))
+ 
+   ; Allow issuing sandbox extensions for the MTLCompilerService process
+   ; to be able to read and write files in the bundle ID cache dir in the
+   ; "com.apple.{metalfe,gpuarchiver}" subdirectories. Only observed
+   ; to be needed on macOS 14 and earlier versions.
+-  (if (<= macosVersion 1500)
++  (if (and (<= macosVersion 1500) (defined? 'vnode-type))
+     (allow file-issue-extension
+       (require-all
+         (extension-class "com.apple.app-sandbox.read-write")
+@@ -170,6 +191,7 @@ static const char SandboxPolicyGPU[] = R"SANDBOX_LITERAL(
+           (subpath (string-append bundleIDCacheDir "/com.apple.metalfe"))
+           (subpath (string-append bundleIDCacheDir "/com.apple.gpuarchiver"))))))
+ 
++  (if (defined? 'iokit-get-properties)
+   (allow iokit-get-properties
+     (iokit-property "board-id")
+     (iokit-property "product-id")
+@@ -188,9 +210,13 @@ static const char SandboxPolicyGPU[] = R"SANDBOX_LITERAL(
+     (iokit-property "IOVARendererID")
+     (iokit-property "MetalPluginName")
+     (iokit-property "MetalPluginClassName")
+-    (iokit-property "gpu-core-count"))
++    (iokit-property "gpu-core-count")))
+ 
+-  ; VM compatibility
++  ; VM compatibility, and display properties: macOS 10.15 and later only
++  ; (with-filter, iokit-registry-entry-class and multi-value iokit-property
++  ; are not proven on earlier releases).
++  (if (>= macosVersion 1015)
++    (begin
+   (with-filter (iokit-registry-entry-class "IOPlatformDevice")
+     (allow iokit-get-properties
+       (iokit-property "product-id")
+@@ -211,7 +237,7 @@ static const char SandboxPolicyGPU[] = R"SANDBOX_LITERAL(
+                           "commit"
+                           "rgcs"
+                           "ggcs"
+-                          "bgcs"))))
++                          "bgcs"))))))
+ 
+   (allow iokit-open
+     (iokit-connection "IOAccelerator")
+@@ -245,6 +271,25 @@ static const char SandboxPolicyGPU[] = R"SANDBOX_LITERAL(
+   (allow mach-lookup
+     (global-name "com.apple.fonts")
+     (global-name "com.apple.FontObjectsServer"))
++  (if (<= macosVersion 1011)
++    (allow mach-lookup (global-name "com.apple.FontServer")))
++
++  ; Fonts: the font server does not issue sandbox extensions for fonts on
++  ; 10.11 and earlier (bug 1460917); same rule as the content policy.
++  (if (<= macosVersion 1011)
++    (allow file-read*
++      (regex #"\.[oO][tT][fF]$"          ; otf
++             #"\.[tT][tT][fF]$"          ; ttf
++             #"\.[tT][tT][cC]$"          ; ttc
++             #"\.[oO][tT][cC]$"          ; otc
++             #"\.[dD][fF][oO][nN][tT]$") ; dfont
++      (home-subpath "/Library/FontCollections")
++      (home-subpath "/Library/Application Support/Adobe/CoreSync/plugins/livetype")
++      (home-subpath "/Library/Application Support/FontAgent")
++      (home-subpath "/Library/Extensis/UTC") ; bug 1469657
++      (subpath "/Library/Extensis/UTC")      ; bug 1469657
++      (regex #"\.fontvault/")
++      (home-subpath "/FontExplorer X/Font Library")))
+ 
+   (if (string=? isRosettaTranslated "TRUE")
+     (allow file-map-executable (subpath "/private/var/db/oah")))
+diff --git a/security/sandbox/mac/SandboxPolicyRDD.h b/security/sandbox/mac/SandboxPolicyRDD.h
+index 99a1734..70eeafb 100644
+--- a/security/sandbox/mac/SandboxPolicyRDD.h
++++ b/security/sandbox/mac/SandboxPolicyRDD.h
+@@ -25,21 +25,33 @@ static const char SandboxPolicyRDD[] = R"SANDBOX_LITERAL(
+   (moz-deny default)
+   ; These are not included in (deny default)
+   (moz-deny process-info*)
+-  (moz-deny nvram*)
+-  (moz-deny iokit-get-properties)
+-  (moz-deny file-map-executable)
++  ; macOS 10.14 and earlier: guarded as Firefox 115 ESR did (bug 1845793).
++  ; This isn't available in some older macOS releases.
++  (if (defined? 'nvram*)
++    (moz-deny nvram*))
++  ; The next two properties both require macOS 10.10+
++  (if (defined? 'iokit-get-properties)
++    (moz-deny iokit-get-properties))
++  (if (defined? 'file-map-executable)
++    (moz-deny file-map-executable))
+ 
+   ; Needed for things like getpriority()/setpriority()/pthread_setname()
+   (allow process-info-pidinfo process-info-setcontrol (target self))
+ 
+-  (if (string=? isRosettaTranslated "TRUE")
+-    (allow file-map-executable (subpath "/private/var/db/oah")))
+-
+-  (allow file-map-executable file-read*
+-    (subpath "/System")
+-    (subpath "/usr/lib")
+-    (subpath "/Library/GPUBundles")
+-    (subpath app-path))
++  (if (defined? 'file-map-executable)
++    (begin
++      (if (string=? isRosettaTranslated "TRUE")
++        (allow file-map-executable (subpath "/private/var/db/oah")))
++      (allow file-map-executable file-read*
++        (subpath "/System")
++        (subpath "/usr/lib")
++        (subpath "/Library/GPUBundles")
++        (subpath app-path)))
++    (allow file-read*
++        (subpath "/System")
++        (subpath "/usr/lib")
++        (subpath "/Library/GPUBundles")
++        (subpath app-path)))
+ 
+   ; bug 2045105 - required for initializing video encoders.
+   (allow file-read-metadata (subpath "/"))
+@@ -60,6 +72,10 @@ static const char SandboxPolicyRDD[] = R"SANDBOX_LITERAL(
+     (subpath "/usr/share/zoneinfo.default")
+     (literal "/private/etc/localtime"))
+ 
++  ; macOS 10.9 does not support the |sysctl-name| predicate, so we need to
++  ; allow all sysctl-reads there (as the content policy did in Firefox 78 ESR).
++  (if (<= macosVersion 1009)
++    (allow sysctl-read)
+   (allow sysctl-read
+     (sysctl-name-regex #"^sysctl\.")
+     (sysctl-name "kern.ostype")
+@@ -103,7 +119,7 @@ static const char SandboxPolicyRDD[] = R"SANDBOX_LITERAL(
+     (sysctl-name "machdep.cpu.model")
+     (sysctl-name "machdep.cpu.stepping")
+     (sysctl-name "debug.intel.gstLevelGST")
+-    (sysctl-name "debug.intel.gstLoaderControl"))
++    (sysctl-name "debug.intel.gstLoaderControl")))
+ 
+   (define (home-regex home-relative-regex)
+     (regex (string-append "^" (regex-quote home-path) home-relative-regex)))
+@@ -131,10 +147,16 @@ static const char SandboxPolicyRDD[] = R"SANDBOX_LITERAL(
+       (home-subpath "/Library/Colors")
+       (home-subpath "/Library/ColorSync/Profiles"))
+ 
+-  (allow mach-lookup
+-    ; bug 1392988
+-    (xpc-service-name "com.apple.coremedia.videodecoder")
+-    (xpc-service-name "com.apple.coremedia.videoencoder"))
++  (if (>= macosVersion 1013)
++    (allow mach-lookup
++      ; bug 1392988
++      (xpc-service-name "com.apple.coremedia.videodecoder")
++      (xpc-service-name "com.apple.coremedia.videoencoder")))
++
++  ; bug 1312273: video decoding on macOS 10.9 needs xpcd (Firefox 78 ESR
++  ; allowed it to the content process, which decoded video at the time).
++  (if (= macosVersion 1009)
++    (allow mach-lookup (global-name "com.apple.xpcd")))
+ 
+   (if (>= macosVersion 1100)
+     (allow mach-lookup
+@@ -165,8 +187,10 @@ static const char SandboxPolicyRDD[] = R"SANDBOX_LITERAL(
+   (allow user-preference-read (preference-domain "com.apple.opengl"))
+   (allow user-preference-read (preference-domain "com.nvidia.OpenGL"))
+   (allow mach-lookup
+-      (global-name "com.apple.cvmsServ")
+-      (global-name "com.apple.MTLCompilerService"))
++      (global-name "com.apple.cvmsServ"))
++  (if (>= macosVersion 1014)
++    (allow mach-lookup
++      (global-name "com.apple.MTLCompilerService")))
+   (allow iokit-open
+       (iokit-connection "IOAccelerator")
+       (iokit-user-client-class "IOAccelerationUserClient")
+@@ -176,9 +200,10 @@ static const char SandboxPolicyRDD[] = R"SANDBOX_LITERAL(
+       (iokit-user-client-class "AGPMClient")
+       (iokit-user-client-class "AppleGraphicsControlClient"))
+ 
+-  (allow mach-lookup
+-    ; bug 1565575
+-    (global-name "com.apple.audio.AudioComponentRegistrar"))
++  (if (>= macosVersion 1013)
++    (allow mach-lookup
++      ; bug 1565575
++      (global-name "com.apple.audio.AudioComponentRegistrar")))
+ )SANDBOX_LITERAL";
+ 
+ }  // namespace mozilla
+diff --git a/security/sandbox/mac/SandboxPolicySocket.h b/security/sandbox/mac/SandboxPolicySocket.h
+index ea1eb58..f43d371 100644
+--- a/security/sandbox/mac/SandboxPolicySocket.h
++++ b/security/sandbox/mac/SandboxPolicySocket.h
+@@ -14,6 +14,7 @@ static const char SandboxPolicySocket[] = R"SANDBOX_LITERAL(
+   (define app-path (param "APP_PATH"))
+   (define crashPort (param "CRASH_PORT"))
+   (define home-path (param "HOME_PATH"))
++  (define macosVersion (string->number (param "MAC_OS_VERSION")))
+   (define isRosettaTranslated (param "IS_ROSETTA_TRANSLATED"))
+ 
+   (define (moz-deny feature)
+@@ -31,8 +32,13 @@ static const char SandboxPolicySocket[] = R"SANDBOX_LITERAL(
+   (moz-deny default)
+   ; These are not included in (deny default)
+   (moz-deny process-info*)
+-  (moz-deny nvram*)
+-  (moz-deny file-map-executable)
++  ; macOS 10.14 and earlier: guarded as Firefox 115 ESR did (bug 1845793).
++  ; This isn't available in some older macOS releases.
++  (if (defined? 'nvram*)
++    (moz-deny nvram*))
++  ; This property requires macOS 10.10+
++  (if (defined? 'file-map-executable)
++    (moz-deny file-map-executable))
+ 
+   (if (string=? should-log "TRUE")
+     (debug deny))
+@@ -40,13 +46,18 @@ static const char SandboxPolicySocket[] = R"SANDBOX_LITERAL(
+   ; Needed for things like getpriority()/setpriority()/pthread_setname()
+   (allow process-info-pidinfo process-info-setcontrol (target self))
+ 
+-  (if (string=? isRosettaTranslated "TRUE")
+-    (allow file-map-executable (subpath "/private/var/db/oah")))
+-
+-  (allow file-map-executable file-read*
+-    (subpath "/System/Library")
+-    (subpath "/usr/lib")
+-    (subpath app-path))
++  (if (defined? 'file-map-executable)
++    (begin
++      (if (string=? isRosettaTranslated "TRUE")
++        (allow file-map-executable (subpath "/private/var/db/oah")))
++      (allow file-map-executable file-read*
++        (subpath "/System/Library")
++        (subpath "/usr/lib")
++        (subpath app-path)))
++    (allow file-read*
++      (subpath "/System/Library")
++      (subpath "/usr/lib")
++      (subpath app-path)))
+ 
+   (if (string? crashPort)
+     (allow mach-lookup (global-name crashPort)))
+@@ -130,9 +141,11 @@ static const char SandboxPolicySocket[] = R"SANDBOX_LITERAL(
+     (subpath "/System/Library/Security")
+     (home-subpath "/Library/Keychains"))
+ 
+-  ; For enabling TCSM
+-  (allow sysctl-write
+-    (sysctl-name "kern.tcsm_enable"))
++  ; For enabling TCSM. macOS 10.9 has no sysctl-name filter (Firefox 78 ESR
++  ; gated the same rule in the content policy).
++  (if (> macosVersion 1009)
++    (allow sysctl-write
++      (sysctl-name "kern.tcsm_enable")))
+ )SANDBOX_LITERAL";
+ 
+ }  // namespace mozilla
+diff --git a/security/sandbox/mac/SandboxPolicyUtility.h b/security/sandbox/mac/SandboxPolicyUtility.h
+index bcac56b..0a3f2c0 100644
+--- a/security/sandbox/mac/SandboxPolicyUtility.h
++++ b/security/sandbox/mac/SandboxPolicyUtility.h
+@@ -24,20 +24,31 @@ static const char SandboxPolicyUtility[] = R"SANDBOX_LITERAL(
+   (moz-deny default)
+   ; These are not included in (deny default)
+   (moz-deny process-info*)
+-  (moz-deny nvram*)
+-  (moz-deny file-map-executable)
++  ; macOS 10.14 and earlier: guarded as Firefox 115 ESR did (bug 1845793).
++  ; This isn't available in some older macOS releases.
++  (if (defined? 'nvram*)
++    (moz-deny nvram*))
++  ; This property requires macOS 10.10+
++  (if (defined? 'file-map-executable)
++    (moz-deny file-map-executable))
+ 
+   ; Needed for things like getpriority()/setpriority()/pthread_setname()
+   (allow process-info-pidinfo process-info-setcontrol (target self))
+ 
+-  (if (string=? isRosettaTranslated "TRUE")
+-    (allow file-map-executable (subpath "/private/var/db/oah")))
+-
+-  (allow file-map-executable file-read*
+-    (subpath "/System/Library")
+-    (subpath "/usr/lib")
+-    (subpath app-path)
+-    (subpath app-binary-path))
++  (if (defined? 'file-map-executable)
++    (begin
++      (if (string=? isRosettaTranslated "TRUE")
++        (allow file-map-executable (subpath "/private/var/db/oah")))
++      (allow file-map-executable file-read*
++        (subpath "/System/Library")
++        (subpath "/usr/lib")
++        (subpath app-path)
++        (subpath app-binary-path)))
++    (allow file-read*
++      (subpath "/System/Library")
++      (subpath "/usr/lib")
++      (subpath app-path)
++      (subpath app-binary-path)))
+ 
+   (if (string? crashPort)
+     (allow mach-lookup (global-name crashPort)))
+@@ -62,8 +73,11 @@ static const char SandboxPolicyUtility[] = R"SANDBOX_LITERAL(
+ 
+ static const char SandboxPolicyUtilityMediaServiceAppleMediaAddend[] =
+     R"SANDBOX_LITERAL(
+-  ; For Utility AudioDecoder AppleMedia codecs (bug 1565575)
+-  (allow mach-lookup (global-name "com.apple.audio.AudioComponentRegistrar"))
++  ; For Utility AudioDecoder AppleMedia codecs (bug 1565575). macOS 10.13 and
++  ; later, as in Firefox 115 ESR; Sandbox.mm passes MAC_OS_VERSION for this kind.
++  (define macosVersion (string->number (param "MAC_OS_VERSION")))
++  (if (>= macosVersion 1013)
++    (allow mach-lookup (global-name "com.apple.audio.AudioComponentRegistrar")))
+ )SANDBOX_LITERAL";
+ 
+ }  // namespace mozilla

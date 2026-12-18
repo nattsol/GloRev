@@ -1,0 +1,1087 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Graphics: OpenGL compositor, WebGL and driver workarounds
+
+What: Restores OpenGL fallbacks and driver workarounds for old Macs:
+  Lion's Intel driver reporting OpenGL 1.4, Intel HD 3000 framebuffer and
+  S3TC bugs (bugs 1586627, 1009642, 1124996), the ATI point-sprite bug on
+  10.8 and older, texture size limits, a longer compositor timeout where
+  shader compilation is slow, single-plane IOSurfaces on Lion, CGColor
+  creation without CGColorCreateSRGB, CompositorOGL and WebRender
+  device fallbacks, and the GfxInfo blocklist entry for the HD 3000.
+Why: These systems ship older OpenGL drivers with known bugs Mozilla
+  stopped working around when it dropped them.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  Workarounds removed with Mozilla's old-macOS support (bug 1634765,
+  Firefox 79; bug 1840752, Firefox 117).
+Security: Moderate. GPU driver bugs can corrupt memory; the workarounds
+  avoid known-bad driver paths. WebGL stays enabled with Mozilla's
+  blocklist logic.
+Test: on 10.10 (the test Mac), about:support shows the
+  compositor in use and WebGL 1 working; scrolling a long page and a WebGL
+  demo render without corruption.
+---
+ dom/canvas/WebGLContext.cpp                        | 26 ++++++-
+ dom/canvas/WebGLContext.h                          |  1 +
+ dom/canvas/WebGLContextValidate.cpp                | 23 +++++-
+ dom/canvas/WebGLShaderValidator.cpp                | 10 +++
+ gfx/2d/MacIOSurface.cpp                            |  2 +-
+ gfx/gl/GLContext.cpp                               | 38 +++++++++-
+ gfx/gl/GLContext.h                                 |  5 ++
+ gfx/gl/GLContextProviderCGL.mm                     | 12 ++-
+ gfx/layers/LayersTypes.h                           |  2 +
+ gfx/layers/MacIOSurfaceImage.cpp                   | 11 ++-
+ gfx/layers/NativeLayerCA.mm                        | 78 +++++++++++++++----
+ gfx/layers/ipc/CompositorBridgeChild.cpp           |  2 +
+ gfx/layers/ipc/CompositorBridgeChild.h             |  2 +
+ gfx/layers/ipc/CompositorManagerChild.cpp          | 11 +++
+ gfx/layers/opengl/CompositorOGL.cpp                | 80 +++++++++++++++++++-
+ gfx/layers/wr/WebRenderLayerManager.cpp            | 11 +++
+ gfx/layers/wr/WebRenderLayerManager.h              |  2 +
+ gfx/skia/skia/src/sksl/SkSLDefines.h               | 14 ++++
+ gfx/skia/skia/src/sksl/SkSLPool.cpp                | 29 +++++++
+ gfx/skia/skia/src/utils/mac/SkCreateCGImageRef.cpp |  2 +-
+ gfx/thebes/gfxMacUtils.cpp                         |  8 ++
+ gfx/thebes/gfxPlatform.cpp                         |  1 +
+ gfx/wr/webrender/src/device/gl.rs                  | 21 ++++-
+ image/decoders/icon/mac/nsIconChannelCocoa.mm      |  5 +-
+ widget/cocoa/GfxInfo.mm                            |  6 ++
+ 25 files changed, 376 insertions(+), 26 deletions(-)
+
+diff --git a/dom/canvas/WebGLContext.cpp b/dom/canvas/WebGLContext.cpp
+index ca0f2e82642da9f054cf62bd0242510acb76601a..e2bdf0e8c40749450f52b1a195d72582060ecbd3 100644
+--- a/dom/canvas/WebGLContext.cpp
++++ b/dom/canvas/WebGLContext.cpp
+@@ -84,6 +84,11 @@
+ #include "WebGLValidateStrings.h"
+ #include "WebGLVertexArray.h"
+ 
++#ifdef MOZ_WIDGET_COCOA
++#  include "nsCocoaFeatures.h"
++#endif
++
++
+ #ifdef XP_WIN
+ #  include "WGLLibrary.h"
+ #endif
+@@ -344,6 +349,12 @@ bool WebGLContext::CreateAndInitGL(
+     flags |= gl::CreateContextFlags::REQUIRE_COMPAT_PROFILE;
+   }
+ 
++#ifdef MOZ_WIDGET_COCOA
++  if (!IsWebGL2() && !nsCocoaFeatures::OnMountainLionOrLater()) {
++    flags |= gl::CreateContextFlags::REQUIRE_COMPAT_PROFILE;
++  }
++#endif
++
+   // --
+ 
+   const bool useEGL = PR_GetEnv("MOZ_WEBGL_FORCE_EGL");
+@@ -683,6 +694,14 @@ void WebGLContext::FinishInit() {
+     }
+   }
+ 
++    mNeedsFakeNoStencil_UserFBs = false;
++#ifdef MOZ_WIDGET_COCOA
++  if (!nsCocoaFeatures::IsAtLeastVersion(10, 12) &&
++      gl->Vendor() == gl::GLVendor::Intel) {
++    mNeedsFakeNoStencil_UserFBs = true;
++  }
++#endif
++
+   mResetLayer = true;
+   mOptionsFrozen = true;
+ 
+@@ -2029,8 +2048,13 @@ ScopedDrawCallWrapper::ScopedDrawCallWrapper(WebGLContext& webgl)
+     }
+     driverDepthTest &= !mWebGL.mNeedsFakeNoDepth;
+     driverStencilTest &= !mWebGL.mNeedsFakeNoStencil;
++    } else {
++      if (mWebGL.mNeedsFakeNoStencil_UserFBs &&
++          fb->DepthAttachment().HasAttachment() &&
++          !fb->StencilAttachment().HasAttachment()) {
++        driverStencilTest = false;
++      }
+   }
+-
+   const auto& gl = mWebGL.gl;
+   mWebGL.DoColorMask(Some(0), driverColorMask0);
+   if (mWebGL.mDriverDepthTest != driverDepthTest) {
+diff --git a/dom/canvas/WebGLContext.h b/dom/canvas/WebGLContext.h
+index 07d530c71d2cbd8acd918b9009d7a4b778d425c1..8ed753c703a25a1b5df86be10d1d458bfec318d3 100644
+--- a/dom/canvas/WebGLContext.h
++++ b/dom/canvas/WebGLContext.h
+@@ -1283,6 +1283,7 @@ class WebGLContext : public VRefCounted, public SupportsWeakPtr {
+   bool mNeedsFakeNoAlpha = false;
+   bool mNeedsFakeNoDepth = false;
+   bool mNeedsFakeNoStencil = false;
++  bool mNeedsFakeNoStencil_UserFBs = false;
+ 
+   bool mDriverDepthTest = false;
+   bool mDriverStencilTest = false;
+diff --git a/dom/canvas/WebGLContextValidate.cpp b/dom/canvas/WebGLContextValidate.cpp
+index 55cb9869275c6fcc75bb9791c20fecad6f793a7e..3102edfbca09114921c94d0f9ba6bda35cfe8d85 100644
+--- a/dom/canvas/WebGLContextValidate.cpp
++++ b/dom/canvas/WebGLContextValidate.cpp
+@@ -25,6 +25,10 @@
+ #include "mozilla/StaticPrefs_webgl.h"
+ #include "nsPrintfCString.h"
+ 
++#if defined(MOZ_WIDGET_COCOA)
++#  include "nsCocoaFeatures.h"
++#endif
++
+ ////////////////////
+ // Minimum value constants defined in GLES 2.0.25 $6.2 "State Tables":
+ const uint32_t kMinMaxVertexAttribs = 8;            // Page 164
+@@ -489,11 +493,28 @@ bool WebGLContext::InitAndValidateGL(FailureReason* const out_failReason) {
+     gl->fEnable(LOCAL_GL_PROGRAM_POINT_SIZE);
+   }
+ 
++#ifdef XP_MACOSX
++  if (gl->WorkAroundDriverBugs() && gl->Vendor() == gl::GLVendor::ATI &&
++      !nsCocoaFeatures::IsAtLeastVersion(10, 9)) {
++    // The Mac ATI driver, in all known OSX version up to and including
++    // 10.8, renders points sprites upside-down. (Apple bug 11778921)
++    gl->fPointParameterf(LOCAL_GL_POINT_SPRITE_COORD_ORIGIN,
++                         LOCAL_GL_LOWER_LEFT);
++  }
++#endif
++
+   if (gl->IsSupported(gl::GLFeature::seamless_cube_map_opt_in)) {
+     gl->fEnable(LOCAL_GL_TEXTURE_CUBE_MAP_SEAMLESS);
+   }
+ 
+-  if (!gl->IsGLES() && gl->ShadingLanguageVersion() < 150) {
++  bool allowLegacyMacGLSL = false;
++#if defined(MOZ_WIDGET_COCOA)
++  allowLegacyMacGLSL =
++      !IsWebGL2() && gl->IsCompatibilityProfile() &&
++      !nsCocoaFeatures::OnMountainLionOrLater();
++#endif
++  if (!gl->IsGLES() && gl->ShadingLanguageVersion() < 150 &&
++      !allowLegacyMacGLSL) {
+     const nsPrintfCString reason("GL_SHADING_LANGUAGE_VERSION: %u < 150!",
+                                  gl->ShadingLanguageVersion());
+     *out_failReason = {"FEATURE_FAILURE_WEBGL_GLSL_VERSION", reason};
+diff --git a/dom/canvas/WebGLShaderValidator.cpp b/dom/canvas/WebGLShaderValidator.cpp
+index 6456e9f6cb39b0394419ffc29b905ccf53de6673..01cbec571a9ecc62ecd7c396d5dbf4d0d8943378 100644
+--- a/dom/canvas/WebGLShaderValidator.cpp
++++ b/dom/canvas/WebGLShaderValidator.cpp
+@@ -15,6 +15,10 @@
+ #include "mozilla/gfx/Logging.h"
+ #include "nsPrintfCString.h"
+ 
++#ifdef MOZ_WIDGET_COCOA
++#  include "nsCocoaFeatures.h"
++#endif
++
+ namespace mozilla {
+ namespace webgl {
+ 
+@@ -88,6 +92,12 @@ static ShShaderOutput ShaderOutput(gl::GLContext* gl) {
+   if (gl->IsGLES()) {
+     return SH_ESSL_OUTPUT;
+   }
++#ifdef MOZ_WIDGET_COCOA
++  if (gl->IsCompatibilityProfile() &&
++      !nsCocoaFeatures::OnMountainLionOrLater()) {
++    return SH_GLSL_COMPATIBILITY_OUTPUT;
++  }
++#endif
+   uint32_t version = gl->ShadingLanguageVersion();
+   switch (version) {
+     case 150:
+diff --git a/gfx/2d/MacIOSurface.cpp b/gfx/2d/MacIOSurface.cpp
+index fdc77a279032b10bd17c639c4d49b979722ca2b4..b2cc14c9573dc7b21ef8a2f5bb7412cdfaca1822 100644
+--- a/gfx/2d/MacIOSurface.cpp
++++ b/gfx/2d/MacIOSurface.cpp
+@@ -172,7 +172,7 @@ static void SetIOSurfaceCommonProperties(
+   auto colorSpace = CFTypeRefPtr<CGColorSpaceRef>::WrapUnderCreateRule(
+       CGDisplayCopyColorSpace(CGMainDisplayID()));
+   auto colorData = CFTypeRefPtr<CFDataRef>::WrapUnderCreateRule(
+-      CGColorSpaceCopyICCData(colorSpace.get()));
++      CGColorSpaceCopyICCProfile(colorSpace.get()));
+   IOSurfaceSetValue(surfaceRef.get(), CFSTR("IOSurfaceColorSpace"),
+                     colorData.get());
+ #endif
+diff --git a/gfx/gl/GLContext.cpp b/gfx/gl/GLContext.cpp
+index 23ef9d82a67eb70fbcfc060f040001cce5d2ddeb..c307397accec3eb50ea894c6d7e3a3539cc9471d 100644
+--- a/gfx/gl/GLContext.cpp
++++ b/gfx/gl/GLContext.cpp
+@@ -554,7 +554,15 @@ bool GLContext::InitImpl() {
+   MOZ_ASSERT(majorVer < 10);
+   MOZ_ASSERT(minorVer < 10);
+   mVersion = majorVer * 100 + minorVer * 10;
+-  if (mVersion < 200) return false;
++  if (mVersion < 200) {
++#ifdef XP_MACOSX
++    // Lion's Intel driver reports OpenGL 1.4 despite exposing the GL2
++    // extensions Gecko requires.
++    mVersion = 200;
++#else
++    return false;
++#endif
++  }
+ 
+   {
+     const SymLoadStruct allSymbols[] = {
+@@ -693,6 +701,7 @@ bool GLContext::InitImpl() {
+       "Android Emulator",
+       "!llvmpipe",  // substring search
+       "!softpipe",  // substring search
++      "Intel HD Graphics 3000 OpenGL Engine",
+       "Microsoft Basic Render Driver",
+       "Samsung Xclipse",
+       "Unknown"};
+@@ -926,12 +935,30 @@ bool GLContext::InitImpl() {
+     int maxTexSize = INT32_MAX;
+     int maxCubeSize = INT32_MAX;
+ #ifdef XP_MACOSX
++    if (!nsCocoaFeatures::IsAtLeastVersion(10, 12)) {
++      if (mVendor == GLVendor::Intel) {
++        // see bug 737182 for 2D textures, bug 684882 for cube map textures.
++        maxTexSize = 4096;
++        maxCubeSize = 512;
++      } else if (mVendor == GLVendor::NVIDIA) {
++        if (nsCocoaFeatures::OnMountainLionOrLater()) {
++          // See bug 879656.  8192 fails, 8191 works.
++          mMaxTextureSize = std::min(mMaxTextureSize, 8191);
++          mMaxRenderbufferSize = std::min(mMaxRenderbufferSize, 8191);
++        } else {
++          // See bug 877949.
++          mMaxTextureSize = std::min(mMaxTextureSize, 4096);
++          mMaxRenderbufferSize = std::min(mMaxRenderbufferSize, 4096);
++        }
++      }
++    } else {
+     // https://bugzilla.mozilla.org/show_bug.cgi?id=1544446
+     // Mojave exposes 16k textures, but gives FRAMEBUFFER_UNSUPPORTED for any
+     // 16k*16k FB except rgba8 without depth/stencil.
+     // The max supported sizes changes based on involved formats.
+     // (RGBA32F more restrictive than RGBA16F)
+     maxTexSize = 8192;
++    }
+ #endif
+ #ifdef MOZ_X11
+     if (mVendor == GLVendor::Nouveau) {
+@@ -1807,6 +1834,15 @@ void GLContext::InitExtensions() {
+     }
+ 
+ #ifdef XP_MACOSX
++    // Bug 1009642: On OSX Mavericks (10.9), the driver for Intel HD
++    // 3000 appears to be buggy WRT updating sub-images of S3TC
++    // textures with glCompressedTexSubImage2D. Works on Intel HD 4000
++    // and Intel HD 5000/Iris that I tested.
++    // Bug 1124996: Appears to be the same on OSX Yosemite (10.10)
++    if (Renderer() == GLRenderer::IntelHD3000) {
++      MarkExtensionUnsupported(EXT_texture_compression_s3tc);
++    }
++
+     // OSX supports EXT_texture_sRGB in Legacy contexts, but not in Core
+     // contexts. Though EXT_texture_sRGB was included into GL2.1, it *excludes*
+     // the interactions with s3tc. Strictly speaking, you must advertize support
+diff --git a/gfx/gl/GLContext.h b/gfx/gl/GLContext.h
+index ff1afac414d608fb0307b00c924b623b0d184ec5..2dae36c72297074f3b25a858893b7be863cf8235 100644
+--- a/gfx/gl/GLContext.h
++++ b/gfx/gl/GLContext.h
+@@ -52,6 +52,10 @@ constexpr inline std::array<ElemT, 1 + sizeof...(More)> make_array(
+ #  include "mozilla/ProfilerLabels.h"
+ #endif
+ 
++#if defined(MOZ_WIDGET_COCOA)
++#  include "nsCocoaFeatures.h"
++#endif
++
+ namespace mozilla {
+ 
+ namespace gl {
+@@ -177,6 +181,7 @@ enum class GLRenderer {
+   AndroidEmulator,
+   GalliumLlvmpipe,
+   GalliumSoftpipe,
++  IntelHD3000,
+   MicrosoftBasicRenderDriver,
+   SamsungXclipse,
+   Other
+diff --git a/gfx/gl/GLContextProviderCGL.mm b/gfx/gl/GLContextProviderCGL.mm
+index c7c758f2a7f7d1a0ab1fba747dba23fb349b9510..8a8587e73a3ec5ad080410ab4f4e8d30c6c26763 100644
+--- a/gfx/gl/GLContextProviderCGL.mm
++++ b/gfx/gl/GLContextProviderCGL.mm
+@@ -187,13 +187,23 @@ static bool IsSameGPU(CGOpenGLDisplayMask mask1, CGOpenGLDisplayMask mask2) {
+   return !mask1 && !mask2;
+ }
+ 
++static NSOpenGLPixelFormat* GetPixelFormatForContext(NSOpenGLContext* aContext) {
++  // -[NSOpenGLContext pixelFormat] is macOS 10.10+
++  if ([aContext respondsToSelector:@selector(pixelFormat)]) {
++    return [aContext pixelFormat];
++  }
++  return [[[NSOpenGLPixelFormat alloc]
++      initWithCGLPixelFormatObj:CGLGetPixelFormat([aContext CGLContextObj])] autorelease];
++}
++
++
+ void GLContextCGL::MigrateToActiveGPU() {
+   if (!mActiveGPUSwitchMayHaveOccurred.compareExchange(true, false)) {
+     return;
+   }
+ 
+   CGOpenGLDisplayMask newPreferredDisplayMask = GetFreshContextDisplayMask();
+-  NSOpenGLPixelFormat* pixelFormat = [mContext pixelFormat];
++  NSOpenGLPixelFormat* pixelFormat = GetPixelFormatForContext(mContext);
+   GLint currentVirtualScreen = [mContext currentVirtualScreen];
+   GLint currentDisplayMask = 0;
+   [pixelFormat getValues:&currentDisplayMask
+diff --git a/gfx/layers/LayersTypes.h b/gfx/layers/LayersTypes.h
+index a2c6067fe02ff788e3994aadf9c1d4f53313370b..92a2a5652bbdac54c48664e282476106a4aeb79e 100644
+--- a/gfx/layers/LayersTypes.h
++++ b/gfx/layers/LayersTypes.h
+@@ -173,6 +173,8 @@ enum class TextureType : int8_t {
+   Last
+ };
+ 
++enum class BufferMode : int8_t { BUFFER_NONE, BUFFERED };
++
+ enum class DrawRegionClip : int8_t { DRAW, NONE };
+ 
+ enum class SurfaceMode : int8_t {
+diff --git a/gfx/layers/MacIOSurfaceImage.cpp b/gfx/layers/MacIOSurfaceImage.cpp
+index 215e294077adaa48806ff5693811e7609b293ff3..7c1f1c078801c102aec4390977ab184524930bff 100644
+--- a/gfx/layers/MacIOSurfaceImage.cpp
++++ b/gfx/layers/MacIOSurfaceImage.cpp
+@@ -12,6 +12,10 @@
+ #include "mozilla/StaticPrefs_layers.h"
+ #include "YCbCrUtils.h"
+ 
++#ifdef XP_MACOSX
++#  include "nsCocoaFeatures.h"
++#endif
++
+ using namespace mozilla::layers;
+ using namespace mozilla::gfx;
+ 
+@@ -317,9 +321,12 @@ already_AddRefed<MacIOSurface> MacIOSurfaceRecycleAllocator::Allocate(
+   // planar format.
+   // 4:2:2 formats with 8 bit color are single planar, otherwise bi-planar.
+ 
++  //Lion doesn't do 10-bit colour, so we have to always create a single planar
++  //surface for 10.7 and lower lol.
+   RefPtr<MacIOSurface> result;
+-  if (aChromaSubsampling == gfx::ChromaSubsampling::HALF_WIDTH &&
+-      aColorDepth == gfx::ColorDepth::COLOR_8) {
++  if ((aChromaSubsampling == gfx::ChromaSubsampling::HALF_WIDTH &&
++      aColorDepth == gfx::ColorDepth::COLOR_8) ||
++      !nsCocoaFeatures::OnMountainLionOrLater()) {
+     result = MacIOSurface::CreateSinglePlanarSurface(
+         aYSize, aYUVColorSpace, aTransferFunction, aColorRange,
+         MacIOSurface::AllowAlpha::Yes);
+diff --git a/gfx/layers/NativeLayerCA.mm b/gfx/layers/NativeLayerCA.mm
+index f76fc092ae1435887448148906a9f133f13d5b6a..1fad79a07a3c3a8f1bed6ed7d7d2710bc625050f 100644
+--- a/gfx/layers/NativeLayerCA.mm
++++ b/gfx/layers/NativeLayerCA.mm
+@@ -157,6 +157,7 @@ NativeLayerRootCA::~NativeLayerRootCA() {
+   MOZ_ASSERT(mSublayers.IsEmpty(),
+              "Sublayers should be empty when destroying the layer root.");
+ 
++
+   {
+     // Clear the root layer's sublayers. At this point the window is usually
+     // closed, so this transaction does not cause any screen updates.
+@@ -280,6 +281,7 @@ bool NativeLayerRootCA::AreOffMainThreadCommitsSuspended() {
+ }
+ 
+ bool NativeLayerRootCA::CommitToScreen() {
++  {
+   MutexAutoLock lock(mMutex);
+ 
+   if (!NS_IsMainThread() && mOffMainThreadCommitsSuspended) {
+@@ -318,12 +320,14 @@ bool NativeLayerRootCA::CommitToScreen() {
+   // commit.
+   static const int32_t TELEMETRY_COMMIT_PERIOD =
+       StaticPrefs::gfx_core_animation_low_power_telemetry_frames_AtStartup();
+-  mTelemetryCommitCount = (mTelemetryCommitCount + 1) % TELEMETRY_COMMIT_PERIOD;
++    mTelemetryCommitCount =
++        (mTelemetryCommitCount + 1) % TELEMETRY_COMMIT_PERIOD;
+   if (mTelemetryCommitCount == 0) {
+     // Figure out if we are hitting video low power mode.
+     VideoLowPowerType videoLowPower = CheckVideoLowPower(lock);
+     EmitTelemetryForVideoLowPower(videoLowPower);
+   }
++  }
+ 
+   return true;
+ }
+@@ -346,12 +350,14 @@ UniquePtr<NativeLayerRootSnapshotter> NativeLayerRootCA::CreateSnapshotter() {
+ #endif
+ }
+ 
++#ifdef XP_MACOSX
+ void NativeLayerRootCA::OnNativeLayerRootSnapshotterDestroyed(
+     NativeLayerRootSnapshotterCA* aNativeLayerRootSnapshotter) {
+   MutexAutoLock lock(mMutex);
+   MOZ_RELEASE_ASSERT(mWeakSnapshotter == aNativeLayerRootSnapshotter);
+   mWeakSnapshotter = nullptr;
+ }
++#endif
+ 
+ void NativeLayerRootCA::CommitOffscreen(CALayer* aRootCALayer) {
+   MutexAutoLock lock(mMutex);
+@@ -552,7 +558,6 @@ VideoLowPowerType NativeLayerRootCA::CheckVideoLowPower(
+       if (isVideo) {
+         ++videoLayerCount;
+       }
+-
+       secondCALayer = topCALayer;
+ 
+       topLayer = layer;
+@@ -591,6 +596,9 @@ VideoLowPowerType NativeLayerRootCA::CheckVideoLowPower(
+     // We didn't create a AVSampleBufferDisplayLayer for the top video layer.
+     // Try to figure out why by following some of the logic in
+     // NativeLayerCA::ShouldSpecializeVideo.
++    if (!nsCocoaFeatures::OnHighSierraOrLater()) {
++      return VideoLowPowerType::FailMacOSVersion;
++    }
+ 
+     if (!StaticPrefs::gfx_core_animation_specialize_video()) {
+       return VideoLowPowerType::FailPref;
+@@ -813,12 +821,29 @@ NativeLayerCA::NativeLayerCA(bool aIsOpaque)
+ #endif
+ }
+ 
+-CGColorRef CGColorCreateForDeviceColor(const gfx::DeviceColor& aColor) {
++CGColorRef CGColorCreateForDeviceColor(gfx::DeviceColor aColor) {
+   if (StaticPrefs::gfx_color_management_native_srgb()) {
+-    return CGColorCreateSRGB(aColor.r, aColor.g, aColor.b, aColor.a);
++    // Use CGColorCreateSRGB if it's available, otherwise use older macOS API methods,
++    // which unfortunately allocate additional memory for the colorSpace object.
++    if (@available(macOS 10.15, iOS 13.0, *)) {
++      // Even if it is available, we have to address the function dynamically, to keep
++      // compiler happy when building with earlier versions of the SDK.
++      static auto CGColorCreateSRGBPtr = (CGColorRef(*)(CGFloat, CGFloat, CGFloat, CGFloat))dlsym(
++          RTLD_DEFAULT, "CGColorCreateSRGB");
++      if (CGColorCreateSRGBPtr) {
++        return CGColorCreateSRGBPtr(aColor.r, aColor.g, aColor.b, aColor.a);
++      }
++    }
++
++    CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++    CGFloat components[] = {aColor.r, aColor.g, aColor.b, aColor.a};
++    CGColorRef color = CGColorCreate(colorSpace, components);
++    CFRelease(colorSpace);
++    return color;
+   }
+ 
+   return CGColorCreateGenericRGB(aColor.r, aColor.g, aColor.b, aColor.a);
++   //return CGColorCreateSRGB(aColor.r, aColor.g, aColor.b, aColor.a);
+ }
+ 
+ NativeLayerCA::NativeLayerCA(gfx::DeviceColor aColor)
+@@ -896,6 +921,10 @@ void NativeLayerCA::AttachExternalImage(wr::RenderTextureHost* aExternalImage) {
+   }
+ #endif
+ 
++  if(@available(macOS 10.15, *)) {
++    bool isDRM = aExternalImage->IsFromDRMSource();
++    bool changedIsDRM = (mIsDRM != isDRM);
++    mIsDRM = isDRM;
+   ForAllRepresentations([&](Representation& r) {
+     r.mMutatedFrontSurface = true;
+     r.mMutatedDisplayRect |= changedSizeAndDisplayRect;
+@@ -903,6 +932,14 @@ void NativeLayerCA::AttachExternalImage(wr::RenderTextureHost* aExternalImage) {
+     r.mMutatedSpecializeVideo |= changedSpecializeVideo;
+     r.mMutatedIsDRM |= changedIsDRM;
+   });
++  } else {
++    ForAllRepresentations([&](Representation& r) {
++      r.mMutatedFrontSurface = true;
++      r.mMutatedDisplayRect |= changedSizeAndDisplayRect;
++      r.mMutatedSize |= changedSizeAndDisplayRect;
++      r.mMutatedSpecializeVideo |= changedSpecializeVideo;
++    });
++  }
+ }
+ 
+ GpuFence* NativeLayerCA::GetGpuFence() {
+@@ -931,6 +968,11 @@ bool NativeLayerCA::ShouldSpecializeVideo(const MutexAutoLock& aProofOfLock) {
+     return false;
+   }
+ 
++  if (!nsCocoaFeatures::OnHighSierraOrLater()) {
++    // We must be on a modern-enough macOS.
++    return false;
++  }
++
+   // DRM video is supported in macOS 10.15 and beyond, and such video must use
+   // a specialized video layer.
+   if (mIsDRM) {
+@@ -1121,7 +1163,7 @@ void NativeLayerCA::DumpLayer(std::ostream& aOutputStream) {
+   }
+ 
+   Maybe<CGRect> scaledClipRect =
+-      CalculateClipGeometry(surfaceSize, mPosition, mTransform, displayRect,
++      NativeLayerCA::CalculateClipGeometry(surfaceSize, mPosition, mTransform, displayRect,
+                             mClipRect, mBackingScale);
+ 
+   CGRect useClipRect;
+@@ -1294,9 +1336,6 @@ void NativeLayerCA::SetSurfaceToPresent(CFTypeRefPtr<IOSurfaceRef> aSurfaceRef,
+     mTextureHostIsVideo = false;
+   }
+ 
+-  bool changedIsDRM = (mIsDRM != aIsDRM);
+-  mIsDRM = aIsDRM;
+-
+   mIsHDR = aIsHDR;
+ 
+   bool specializeVideo = ShouldSpecializeVideo(lock);
+@@ -1311,13 +1350,22 @@ void NativeLayerCA::SetSurfaceToPresent(CFTypeRefPtr<IOSurfaceRef> aSurfaceRef,
+         this);
+   }
+ #endif
+-
++  if(@available(macOS 10.15, *)) {
++    bool changedIsDRM = (mIsDRM != aIsDRM);
++    mIsDRM = aIsDRM;
+   ForAllRepresentations([&](Representation& r) {
+     r.mMutatedFrontSurface |= changedSurface;
+     r.mMutatedSize |= changedSize;
+     r.mMutatedSpecializeVideo |= changedSpecializeVideo;
+     r.mMutatedIsDRM |= changedIsDRM;
+   });
++  } else {
++    ForAllRepresentations([&](Representation& r) {
++      r.mMutatedFrontSurface |= changedSurface;
++      r.mMutatedSize |= changedSize;
++      r.mMutatedSpecializeVideo |= changedSpecializeVideo;
++    });
++  }
+ }
+ 
+ NativeLayerCARepresentation::NativeLayerCARepresentation()
+@@ -1335,6 +1383,7 @@ NativeLayerCARepresentation::NativeLayerCARepresentation()
+       mMutatedSpecializeVideo(true),
+       mMutatedIsDRM(true) {}
+ 
++
+ NativeLayerCARepresentation::~NativeLayerCARepresentation() {
+   [mContentCALayer release];
+   [mOpaquenessTintLayer release];
+@@ -1575,7 +1624,7 @@ bool NativeLayerCARepresentation::EnqueueSurface(IOSurfaceRef aSurfaceRef) {
+       colorSpace = CFTypeRefPtr<CGColorSpaceRef>::WrapUnderCreateRule(
+           CGDisplayCopyColorSpace(CGMainDisplayID()));
+       auto colorData = CFTypeRefPtr<CFDataRef>::WrapUnderCreateRule(
+-          CGColorSpaceCopyICCData(colorSpace.get()));
++          CGColorSpaceCopyICCProfile(colorSpace.get()));
+       IOSurfaceSetValue(aSurfaceRef, CFSTR("IOSurfaceColorSpace"),
+                         colorData.get());
+ 
+@@ -1815,10 +1864,11 @@ bool NativeLayerCARepresentation::ApplyChanges(
+     }
+   }
+ 
++  if (@available(macOS 10.15, iOS 13.0, *)) {
+   if (aSpecializeVideo && mMutatedIsDRM) {
+     ((AVSampleBufferDisplayLayer*)mContentCALayer).preventsCapture = aIsDRM;
+   }
+-
++  }
+   bool shouldTintOpaqueness = StaticPrefs::gfx_core_animation_tint_opaque();
+   if (shouldTintOpaqueness && !mOpaquenessTintLayer) {
+     mOpaquenessTintLayer = [[CALayer layer] retain];
+@@ -1900,12 +1950,13 @@ bool NativeLayerCARepresentation::ApplyChanges(
+     // mutated and don't get selected below.
+     mRoundedClipCALayer.cornerRadius = 0.0f;
+     mRoundedClipCALayer.masksToBounds = NO;
+-    mRoundedClipCALayer.maskedCorners = 0;
+ 
+     if (aRoundedClip.isSome()) {
+       // Select which corner(s) the rounded clip should be applied to
+       // Select from the corners which is the maximum radius (since we know
+       // they are either uniform or zero).
++      if(@available(macOS 10.13, *)) {
++        mRoundedClipCALayer.maskedCorners = 0;
+       CACornerMask maskedCorners = 0;
+       auto effectiveRadius = 0.0f;
+       if (aRoundedClip->corners.radii[0].width > 0.0) {
+@@ -1945,7 +1996,7 @@ bool NativeLayerCARepresentation::ApplyChanges(
+         mRoundedClipCALayer.maskedCorners = maskedCorners;
+       }
+     }
+-
++    }
+     // Position the rounded clip layer in the right space
+     mRoundedClipCALayer.position = rrClipRect.origin;
+     mRoundedClipCALayer.bounds =
+@@ -2047,7 +2098,6 @@ bool NativeLayerCARepresentation::ApplyChanges(
+   mMutatedFrontSurface = false;
+   mMutatedSamplingFilter = false;
+   mMutatedSpecializeVideo = false;
+-  mMutatedIsDRM = false;
+ 
+   return true;
+ }
+diff --git a/gfx/layers/ipc/CompositorBridgeChild.cpp b/gfx/layers/ipc/CompositorBridgeChild.cpp
+index 712716edf6c5ca6f0ea34cb385afab90ecf4d767..fa91488bb23a72c70a224724970525940e4fe9e9 100644
+--- a/gfx/layers/ipc/CompositorBridgeChild.cpp
++++ b/gfx/layers/ipc/CompositorBridgeChild.cpp
+@@ -71,6 +71,7 @@ CompositorBridgeChild::CompositorBridgeChild(CompositorManagerChild* aManager)
+       mIdNamespace(0),
+       mResourceId(0),
+       mCanSend(false),
++      mWindowOverlayChanged(false),
+       mActorDestroyed(false),
+       mPaused(false),
+       mForceSyncFlushRendering(false),
+@@ -524,6 +525,7 @@ already_AddRefed<CanvasChild> CompositorBridgeChild::GetCanvasChild() {
+ 
+ void CompositorBridgeChild::EndCanvasTransaction() {
+   if (auto* cm = gfx::CanvasManagerChild::Get()) {
++    mWindowOverlayChanged = false;
+     cm->EndCanvasTransaction();
+   }
+ }
+diff --git a/gfx/layers/ipc/CompositorBridgeChild.h b/gfx/layers/ipc/CompositorBridgeChild.h
+index 7c9376a99be69f35d8fed2d84b8f122d0a2f3e3e..6529d0618e09ad9b22d5c1a2cd96db387903ba8a 100644
+--- a/gfx/layers/ipc/CompositorBridgeChild.h
++++ b/gfx/layers/ipc/CompositorBridgeChild.h
+@@ -144,6 +144,7 @@ class CompositorBridgeChild final : public PCompositorBridgeChild,
+   static void ShutDown();
+ 
+   FwdTransactionCounter& GetFwdTransactionCounter();
++  void WindowOverlayChanged() { mWindowOverlayChanged = true; }
+ 
+   /**
+    * Hold TextureClient ref until end of usage on host side if
+@@ -216,6 +217,7 @@ class CompositorBridgeChild final : public PCompositorBridgeChild,
+   // True until the beginning of the two-step shutdown sequence of this actor.
+   bool mCanSend;
+ 
++  bool mWindowOverlayChanged;
+   // False until the actor is destroyed.
+   bool mActorDestroyed;
+ 
+diff --git a/gfx/layers/ipc/CompositorManagerChild.cpp b/gfx/layers/ipc/CompositorManagerChild.cpp
+index aad318093f292cc37e48ad7ab9f5bba4f8f0e786..b05fafc412dc090c3bb5391d4cdb8301066dc253 100644
+--- a/gfx/layers/ipc/CompositorManagerChild.cpp
++++ b/gfx/layers/ipc/CompositorManagerChild.cpp
+@@ -16,6 +16,10 @@
+ #include "mozilla/ipc/Endpoint.h"
+ #include "VsyncSource.h"
+ 
++#ifdef XP_MACOSX
++#  include "nsCocoaFeatures.h"
++#endif
++
+ namespace mozilla {
+ namespace layers {
+ 
+@@ -232,6 +236,13 @@ void CompositorManagerChild::SetReplyTimeout() {
+   if (XRE_IsParentProcess() && GPUProcessManager::Get()->GetGPUChild()) {
+     int32_t timeout =
+         StaticPrefs::layers_gpu_process_ipc_reply_timeout_ms_AtStartup();
++#ifdef XP_MACOSX
++    // Since some of the GLSL optimizations are disabled on <10.8, the
++    // GPU compiler can take longer, don't let watchdog kill it
++    if (!nsCocoaFeatures::OnMountainLionOrLater() && timeout < 30000) {
++      timeout = 30000;
++    }
++#endif
+     SetReplyTimeoutMs(timeout);
+   }
+ #endif
+diff --git a/gfx/layers/opengl/CompositorOGL.cpp b/gfx/layers/opengl/CompositorOGL.cpp
+index 4d7a5280c2ee7baca523ae67ad4d5f0c73ad59aa..01dc26d7f0494624636858e4bd7b0813f5e7d8e5 100644
+--- a/gfx/layers/opengl/CompositorOGL.cpp
++++ b/gfx/layers/opengl/CompositorOGL.cpp
+@@ -47,6 +47,9 @@
+ #include "HeapCopyOfStackArray.h"
+ #include "GLBlitHelper.h"
+ #include "mozilla/gfx/Swizzle.h"
++#ifdef XP_MACOSX
++#include "nsCocoaFeatures.h"
++#endif
+ #ifdef MOZ_WIDGET_GTK
+ #  include "mozilla/widget/GtkCompositorWidget.h"
+ #endif
+@@ -830,6 +833,67 @@ void CompositorOGL::CreateFBOWithTexture(const gfx::IntRect& aRect,
+   mGLContext->fGenFramebuffers(1, aFBO);
+ }
+ 
++// Should be called after calls to fReadPixels or fCopyTexImage2D, and other
++// GL read calls.
++static void WorkAroundAppleIntelHD3000GraphicsGLDriverBug(GLContext* aGL) {
++#ifdef XP_MACOSX
++  if (aGL->WorkAroundDriverBugs() &&
++      aGL->Renderer() == GLRenderer::IntelHD3000) {
++    // Work around a bug in the Apple Intel HD Graphics 3000 driver (bug
++    // 1586627, filed with Apple as FB7379358). This bug has been found present
++    // on 10.9.3 and on 10.13.6, so it likely affects all shipped versions of
++    // this driver. (macOS 10.14 does not support this GPU.)
++    // The bug manifests as follows: Reading from a framebuffer puts that
++    // framebuffer into a state such that deleting that framebuffer can break
++    // other framebuffers in certain cases. More specifically, if you have two
++    // framebuffers A and B, the following sequence of events breaks subsequent
++    // drawing to B:
++    //  1. A becomes "most recently read-from framebuffer".
++    //  2. B is drawn to.
++    //  3. A is deleted, and other GL state (such as GL_SCISSOR enabled state)
++    //     is touched.
++    //  4. B is drawn to again.
++    // Now all draws to framebuffer B, including the draw from step 4, will
++    // render at the wrong position and upside down.
++    //
++    // When AfterGLReadCall() is called, the currently bound framebuffer is the
++    // framebuffer that has been read from most recently. So in the presence of
++    // this bug, deleting this framebuffer has now become dangerous. We work
++    // around the bug by creating a new short-lived framebuffer, making that new
++    // framebuffer the most recently read-from framebuffer (using
++    // glCopyTexImage2D), and then deleting it under controlled circumstances.
++    // This deletion is not affected by the bug because our deletion call is not
++    // interleaved with draw calls to another framebuffer and a touching of the
++    // GL scissor enabled state.
++
++    ScopedTexture texForReading(aGL);
++    {
++      // Initialize a 1x1 texture.
++      ScopedBindTexture autoBindTexForReading(aGL, texForReading);
++      aGL->fTexImage2D(LOCAL_GL_TEXTURE_2D, 0, LOCAL_GL_RGBA, 1, 1, 0,
++                       LOCAL_GL_RGBA, LOCAL_GL_UNSIGNED_BYTE, nullptr);
++      aGL->fTexParameteri(LOCAL_GL_TEXTURE_2D, LOCAL_GL_TEXTURE_MIN_FILTER,
++                          LOCAL_GL_LINEAR);
++      aGL->fTexParameteri(LOCAL_GL_TEXTURE_2D, LOCAL_GL_TEXTURE_MAG_FILTER,
++                          LOCAL_GL_LINEAR);
++    }
++    // Make a framebuffer around the texture.
++    ScopedFramebufferForTexture autoFBForReading(aGL, texForReading);
++    if (autoFBForReading.IsComplete()) {
++      // "Read" from the framebuffer, by initializing a new texture using
++      // glCopyTexImage2D. This flips the bad bit on autoFBForReading.FB().
++      ScopedBindFramebuffer autoFB(aGL, autoFBForReading.FB());
++      ScopedTexture texReadingDest(aGL);
++      ScopedBindTexture autoBindTexReadingDest(aGL, texReadingDest);
++      aGL->fCopyTexImage2D(LOCAL_GL_TEXTURE_2D, 0, LOCAL_GL_RGBA, 0, 0, 1, 1,
++                           0);
++    }
++    // When autoFBForReading goes out of scope, the "poisoned" framebuffer is
++    // deleted, and the bad state seems to go away along with it.
++  }
++#endif
++}
++
+ GLuint CompositorOGL::CreateTexture(const IntRect& aRect, bool aCopyFromSource,
+                                     GLuint aSourceFrameBuffer,
+                                     IntSize* aAllocSize) {
+@@ -874,6 +938,7 @@ GLuint CompositorOGL::CreateTexture(const IntRect& aRect, bool aCopyFromSource,
+       mGLContext->fCopyTexImage2D(mFBOTextureTarget, 0, LOCAL_GL_RGBA,
+                                   clampedRect.X(), FlipY(clampedRect.YMost()),
+                                   clampedRectWidth, clampedRectHeight, 0);
++      WorkAroundAppleIntelHD3000GraphicsGLDriverBug(mGLContext);
+     } else {
+       // Curses, incompatible formats.  Take a slow path.
+ 
+@@ -884,6 +949,7 @@ GLuint CompositorOGL::CreateTexture(const IntRect& aRect, bool aCopyFromSource,
+       mGLContext->fReadPixels(clampedRect.X(), clampedRect.Y(),
+                               clampedRectWidth, clampedRectHeight,
+                               LOCAL_GL_RGBA, LOCAL_GL_UNSIGNED_BYTE, buf.get());
++      WorkAroundAppleIntelHD3000GraphicsGLDriverBug(mGLContext);
+       mGLContext->fTexImage2D(mFBOTextureTarget, 0, LOCAL_GL_RGBA,
+                               clampedRectWidth, clampedRectHeight, 0,
+                               LOCAL_GL_RGBA, LOCAL_GL_UNSIGNED_BYTE, buf.get());
+@@ -1311,7 +1377,19 @@ void CompositorOGL::DrawGeometry(const Geometry& aGeometry,
+     gl()->fBlendFuncSeparate(LOCAL_GL_ONE, LOCAL_GL_ONE_MINUS_SRC_ALPHA,
+                              LOCAL_GL_ONE, LOCAL_GL_ONE_MINUS_SRC_ALPHA);
+   }
+-
++#ifdef XP_MACOSX
++      if (gl()->WorkAroundDriverBugs() &&
++          gl()->Vendor() == GLVendor::NVIDIA &&
++          !nsCocoaFeatures::OnMavericksOrLater()) {
++        // Bug 987497: With some GPUs the nvidia driver on 10.8 and below
++        // won't pick up the TexturePass2 uniform change below if we don't do
++        // something to force it. Re-activating the shader seems to be one way
++        // of achieving that.
++        GLint program;
++        mGLContext->fGetIntegerv(LOCAL_GL_CURRENT_PROGRAM, &program);
++        mGLContext->fUseProgram(program);
++      }
++#endif
+   // in case rendering has used some other GL context
+   MakeCurrent();
+ }
+diff --git a/gfx/layers/wr/WebRenderLayerManager.cpp b/gfx/layers/wr/WebRenderLayerManager.cpp
+index ec18e83141de13fc9cbdbba30d7b79713e4b34f4..07a39c774d5ffd1b384b4353deb350091fefdba7 100644
+--- a/gfx/layers/wr/WebRenderLayerManager.cpp
++++ b/gfx/layers/wr/WebRenderLayerManager.cpp
+@@ -43,6 +43,7 @@ WebRenderLayerManager::WebRenderLayerManager(
+     : mWidget(aWidget),
+       mWrChild(aWrChild),
+       mLatestTransactionId{0},
++      mWindowOverlayChanged(false),
+       mNeedsComposite(false),
+       mIsFirstPaint(false),
+       mDestroyed(false),
+@@ -253,6 +254,15 @@ bool WebRenderLayerManager::BeginTransaction(const nsCString& aURL) {
+ 
+ bool WebRenderLayerManager::EndEmptyTransaction(EndTransactionFlags aFlags) {
+   auto clearTarget = MakeScopeExit([&] { mTarget = nullptr; });
++  if (mWindowOverlayChanged) {
++    // If the window overlay changed then we can't do an empty transaction
++    // because we need to repaint the window overlay which we only currently
++    // support in a full transaction.
++    // XXX If we end up hitting this branch a lot we can probably optimize it
++    // by just sending an updated window overlay image instead of rebuilding
++    // the entire WR display list.
++    return false;
++  }
+ 
+   // If we haven't sent a display list (since creation or since the last time we
+   // sent ClearDisplayList to the parent) then we can't do an empty transaction
+@@ -354,6 +364,7 @@ void WebRenderLayerManager::EndTransactionWithoutLayer(
+   diplayListBuilder->Begin();
+ 
+   wr::IpcResourceUpdateQueue resourceUpdates(WrBridge());
++  mWindowOverlayChanged = false;
+   wr::usize builderDumpIndex = 0;
+   bool containsSVGGroup = false;
+   bool dumpEnabled =
+diff --git a/gfx/layers/wr/WebRenderLayerManager.h b/gfx/layers/wr/WebRenderLayerManager.h
+index 3cb9efe11a5bf484a7fce5126eed7c4f5753fd38..12c8beb41edca6dad3738526f2f0c92e7618bda0 100644
+--- a/gfx/layers/wr/WebRenderLayerManager.h
++++ b/gfx/layers/wr/WebRenderLayerManager.h
+@@ -160,6 +160,7 @@ class WebRenderLayerManager final : public WindowRenderer {
+   WebRenderScrollData& GetScrollData() { return mScrollData; }
+ 
+   void WrUpdated();
++  void WindowOverlayChanged() { mWindowOverlayChanged = true; }
+   nsIWidget* GetWidget() { return mWidget; }
+ 
+   uint32_t StartFrameTimeRecording(int32_t aBufferSize) override;
+@@ -237,6 +238,7 @@ class WebRenderLayerManager final : public WindowRenderer {
+   // APZ to do it's job
+   WebRenderScrollData mScrollData;
+ 
++  bool mWindowOverlayChanged;
+   bool mNeedsComposite;
+   bool mIsFirstPaint;
+   bool mDestroyed;
+diff --git a/gfx/skia/skia/src/sksl/SkSLDefines.h b/gfx/skia/skia/src/sksl/SkSLDefines.h
+index 0a057ee2a2ad62dcb6c985a8bf22152bf3e0ff3b..ad9aef76dae7eb173dfb15297606cf8bfe189566 100644
+--- a/gfx/skia/skia/src/sksl/SkSLDefines.h
++++ b/gfx/skia/skia/src/sksl/SkSLDefines.h
+@@ -13,6 +13,20 @@
+ #include "include/core/SkTypes.h"
+ #include "include/private/base/SkTArray.h"
+ 
++//adopt commit for hopeful 10.6 port
++// https://github.com/google/skia/commit/3d9c73c1008260765ec4803629eea04b53d9fb7e
++#if defined(XP_DARWIN)
++#include <AvailabilityMacros.h>
++#endif
++#if !defined(MAC_OS_X_VERSION_10_7) || \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_7
++#define SKSL_USE_THREAD_LOCAL 0
++#else
++#define SKSL_USE_THREAD_LOCAL 1
++#endif
++
++
++
+ using SKSL_INT = int64_t;
+ using SKSL_FLOAT = float;
+ 
+diff --git a/gfx/skia/skia/src/sksl/SkSLPool.cpp b/gfx/skia/skia/src/sksl/SkSLPool.cpp
+index bbab1fad696c5d9048a5cc916db3d4a647885e28..958b9be89a1c9f9ce484d18edc85795e0b34b4ab 100644
+--- a/gfx/skia/skia/src/sksl/SkSLPool.cpp
++++ b/gfx/skia/skia/src/sksl/SkSLPool.cpp
+@@ -9,10 +9,14 @@
+ #include "src/sksl/SkSLMemoryPool.h"
+ #include "src/sksl/SkSLPool.h"
+ 
++#include "src/sksl/SkSLDefines.h"
++
+ #define SkVLOG(...) // SkDEBUGF(__VA_ARGS__)
+ 
+ namespace SkSL {
+ 
++#if SKSL_USE_THREAD_LOCAL
++
+ static thread_local MemoryPool* sMemPool = nullptr;
+ 
+ static MemoryPool* get_thread_local_memory_pool() {
+@@ -23,6 +27,31 @@ static void set_thread_local_memory_pool(MemoryPool* memPool) {
+     sMemPool = memPool;
+ }
+ 
++#else
++
++#include <pthread.h>
++
++static pthread_key_t get_pthread_key() {
++    static pthread_key_t sKey = []{
++        pthread_key_t key;
++        int result = pthread_key_create(&key, /*destructor=*/nullptr);
++        if (result != 0) {
++            SK_ABORT("pthread_key_create failure: %d", result);
++        }
++        return key;
++    }();
++    return sKey;
++}
++
++static MemoryPool* get_thread_local_memory_pool() {
++    return static_cast<MemoryPool*>(pthread_getspecific(get_pthread_key()));
++}
++
++static void set_thread_local_memory_pool(MemoryPool* poolData) {
++    pthread_setspecific(get_pthread_key(), poolData);
++}
++#endif
++
+ Pool::Pool() = default;
+ 
+ Pool::~Pool() {
+diff --git a/gfx/skia/skia/src/utils/mac/SkCreateCGImageRef.cpp b/gfx/skia/skia/src/utils/mac/SkCreateCGImageRef.cpp
+index c7d91d8889d646bbd5affd07a574f6fd8ee0db0f..4f5a09cf9a08772b01020642537ca39e88f5f260 100644
+--- a/gfx/skia/skia/src/utils/mac/SkCreateCGImageRef.cpp
++++ b/gfx/skia/skia/src/utils/mac/SkCreateCGImageRef.cpp
+@@ -292,7 +292,7 @@ sk_sp<SkColorSpace> SkMakeColorSpaceFromCGColorSpace(CGColorSpaceRef cgColorSpac
+     }
+ 
+     // Attempt to convert by parsing the ICC profile.
+-    SkUniqueCFRef<CFDataRef> iccData(CGColorSpaceCopyICCData(cgColorSpace));
++    SkUniqueCFRef<CFDataRef> iccData(CGColorSpaceCopyICCProfile(cgColorSpace));
+     if (!iccData) {
+         return nullptr;
+     }
+diff --git a/gfx/thebes/gfxMacUtils.cpp b/gfx/thebes/gfxMacUtils.cpp
+index 653974853fa8413797900f2632804c01ecc51627..4c29def18f7df9c543ce1561d1bee7cc7ecfb895 100644
+--- a/gfx/thebes/gfxMacUtils.cpp
++++ b/gfx/thebes/gfxMacUtils.cpp
+@@ -7,6 +7,14 @@
+ 
+ /* static */ CFStringRef gfxMacUtils::CFStringForTransferFunction(
+     mozilla::gfx::TransferFunction aTransferFunction) {
++#if !defined(MAC_OS_VERSION_10_13) || \
++    MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_VERSION_10_13
++  CFStringRef kCVImageBufferTransferFunction_sRGB = CFSTR("IEC_sRGB");
++  CFStringRef kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ =
++      CFSTR("SMPTE_ST_2084_PQ");
++  CFStringRef kCVImageBufferTransferFunction_ITU_R_2100_HLG =
++      CFSTR("ITU_R_2100_HLG");
++#endif
+   switch (aTransferFunction) {
+     case mozilla::gfx::TransferFunction::BT709:
+       return kCVImageBufferTransferFunction_ITU_R_709_2;
+diff --git a/gfx/thebes/gfxPlatform.cpp b/gfx/thebes/gfxPlatform.cpp
+index ca54e56fd67424f21e7cf3a5b1a8f4b2e4d0fc26..0a8edbc6126635dbe6d5f353c2495572b0a5735c 100644
+--- a/gfx/thebes/gfxPlatform.cpp
++++ b/gfx/thebes/gfxPlatform.cpp
+@@ -79,6 +79,7 @@
+ #elif defined(XP_DARWIN)
+ #  include "gfxPlatformMac.h"
+ #  include "gfxQuartzSurface.h"
++#  include "nsCocoaFeatures.h"
+ #elif defined(MOZ_WIDGET_GTK)
+ #  include "gfxPlatformGtk.h"
+ #  include "DMABufFormats.h"
+diff --git a/gfx/wr/webrender/src/device/gl.rs b/gfx/wr/webrender/src/device/gl.rs
+index cccf380a2a3ff49d3ca1838e2268d28ddb38bbe5..d4ddcf88fa770ec33e9451b15a314ee6f70b9300 100644
+--- a/gfx/wr/webrender/src/device/gl.rs
++++ b/gfx/wr/webrender/src/device/gl.rs
+@@ -774,7 +774,9 @@ impl ProgramSourceInfo {
+ 
+         let full_name = Self::make_full_name(name, features);
+ 
+-        let optimized_source = if device.use_optimized_shaders {
++        let optimized_source = if device.use_optimized_shaders &&
++            !(device.has_lion_shader_compiler &&
++              is_lion_optimized_shader_crasher(&full_name)) {
+             OPTIMIZED_SHADERS.get(&(gl_version, &full_name)).or_else(|| {
+                 warn!("Missing optimized shader source for {}", &full_name);
+                 None
+@@ -893,6 +895,15 @@ impl ProgramSourceInfo {
+     }
+ }
+ 
++fn is_lion_optimized_shader_crasher(name: &str) -> bool {
++    name.starts_with("brush_blend") ||
++        name.starts_with("brush_yuv_image") ||
++        (name.starts_with("composite") && name.ends_with("YUV")) ||
++        name.starts_with("cs_clip_rectangle") ||
++        name == "cs_svg_filter_node" ||
++        (name.starts_with("ps_text_run") && name.contains("GLYPH_TRANSFORM"))
++}
++
+ #[cfg_attr(feature = "serialize_program", derive(Deserialize, Serialize))]
+ pub struct ProgramBinary {
+     bytes: Vec<u8>,
+@@ -1207,6 +1218,10 @@ pub struct Device {
+     /// Whether to use shaders that have been optimized at build time.
+     use_optimized_shaders: bool,
+ 
++    /// Whether this device uses Lion's GLSL compiler, which crashes on a small
++    /// set of offline-optimized WebRender shaders.
++    has_lion_shader_compiler: bool,
++
+     max_texture_size: i32,
+     cached_programs: Option<Rc<ProgramCache>>,
+ 
+@@ -1570,6 +1585,9 @@ impl Device {
+         info!("Renderer: {}", renderer_name);
+         let version_string = gl.get_string(gl::VERSION);
+         info!("Version: {}", version_string);
++        // Apple's OpenGL drivers use the platform GL stack's major version in
++        // their version string. Lion reports vendor versions beginning with 7.
++        let has_lion_shader_compiler = version_string.contains("-7.");
+         info!("Max texture size: {}", max_texture_size);
+ 
+         let mut extension_count = [0];
+@@ -1997,6 +2015,7 @@ impl Device {
+             annotate_draw_call_crashes: false,
+             resource_override_path,
+             use_optimized_shaders,
++            has_lion_shader_compiler,
+             upload_method,
+             use_batched_texture_uploads: requires_batched_texture_uploads.unwrap_or(false),
+             use_draw_calls_for_texture_copy: false,
+diff --git a/image/decoders/icon/mac/nsIconChannelCocoa.mm b/image/decoders/icon/mac/nsIconChannelCocoa.mm
+index 308ce6922c75c1ace628654effea49442f66f693..28a86242125076959f76ecd2ed6fd453ffdfe42a 100644
+--- a/image/decoders/icon/mac/nsIconChannelCocoa.mm
++++ b/image/decoders/icon/mac/nsIconChannelCocoa.mm
+@@ -347,11 +347,12 @@ nsresult nsIconChannel::MakeInputStream(nsIInputStream** _retval,
+ 
+   NSGraphicsContext* oldContext = [NSGraphicsContext currentContext];
+   [NSGraphicsContext
+-      setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:ctx
++      setCurrentContext:[NSGraphicsContext graphicsContextWithGraphicsPort:ctx
+                                                                 flipped:NO]];
+ 
++  if(@available(macOS 10.9, *)) {
+   [iconImage drawInRect:NSMakeRect(0, 0, width, height)];
+-
++  }
+   [NSGraphicsContext setCurrentContext:oldContext];
+ 
+   CGContextRelease(ctx);
+diff --git a/widget/cocoa/GfxInfo.mm b/widget/cocoa/GfxInfo.mm
+index 324f8d145d7aaf5472d3dbc1fccc9a5a20dd055f..86228e851d5cc4276baa4be5eb059795f88ee738 100644
+--- a/widget/cocoa/GfxInfo.mm
++++ b/widget/cocoa/GfxInfo.mm
+@@ -487,6 +487,12 @@ const nsTArray<RefPtr<GfxDriverInfo>>& GfxInfo::GetGfxDriverInfo() {
+         OperatingSystem::MacOS, DeviceFamily::IntelWebRenderBlocked,
+         nsIGfxInfo::FEATURE_WEBRENDER, nsIGfxInfo::FEATURE_BLOCKED_DEVICE,
+         "FEATURE_FAILURE_INTEL_GEN5_OR_OLDER");
++
++    // Intel HD3000 disabled due to bug 1661505
++    IMPLEMENT_MAC_DRIVER_BLOCKLIST(
++        OperatingSystem::MacOS, DeviceFamily::IntelSandyBridge,
++        nsIGfxInfo::FEATURE_WEBRENDER, nsIGfxInfo::FEATURE_BLOCKED_DEVICE,
++        "FEATURE_FAILURE_INTEL_MAC_HD3000_NO_WEBRENDER");
+   }
+   return *sDriverInfo;
+ }

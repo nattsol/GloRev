@@ -1,0 +1,30 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" height="96" viewBox="0 0 158 98"><svg x="10.5333" y="13.3208" width="134.037" height="72.1083" viewBox="0 0 316 170" preserveAspectRatio="xMidYMid meet" overflow="visible"><g >
+  <defs>
+    <linearGradient id="n18-screen" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#B0CADF"/>
+      <stop offset="1" stop-color="#518CC2"/>
+    </linearGradient>
+    <linearGradient id="n18-link" x1="0" y1="0" x2="1" y2=".3">
+      <stop stop-color="#FF9508"/>
+      <stop offset=".56" stop-color="#FFD629"/>
+      <stop offset="1" stop-color="#FFB719"/>
+    </linearGradient>
+  </defs>
+  <rect x="20" y="25" width="160" height="111" rx="12" fill="#112D60" stroke="#518CC2" stroke-width="2.5"/>
+  <rect x="28" y="33" width="144" height="91" rx="6" fill="url(#n18-screen)"/>
+  <path d="M3 138h194v3q0 13-15 13H18q-15 0-15-13Z" fill="#112D60" stroke="#2F619A" stroke-width="2"/>
+  <path d="M20 126h160l17 12H3Z" fill="#2F619A"/>
+  <path d="M80 138h40l-5 4H85Z" fill="#518CC2"/>
+  <path d="M62 53h70q4 0 4 4v43q0 4-4 4H62q-4 0-4-4V57q0-4 4-4Z" fill="#EAF1F7" fill-opacity=".69" stroke="#2F619A" stroke-opacity=".70" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M58 65h78M64 65v-3q0-2 2-2h16q2 0 2 2v3" fill="none" stroke="#2F619A" stroke-opacity=".7" stroke-width="2"/>
+  <rect x="252" y="43" width="59" height="109" rx="12" fill="#112D60" stroke="#518CC2" stroke-width="2.5"/>
+  <rect x="258" y="49" width="47" height="97" rx="7" fill="url(#n18-screen)"/>
+  <path d="M274 53h15m-14 86h13" stroke="#1B457D" stroke-width="2.5" stroke-linecap="round" opacity=".68"/>
+  <path d="M268 76h26q2 0 2 2v29q0 2-2 2h-26q-2 0-2-2V78q0-2 2-2Z" fill="#EAF1F7" fill-opacity=".69" stroke="#2F619A" stroke-opacity=".70" stroke-width="1.5"/>
+  <path d="M266 85h30m-26 0v-4h9v4" fill="none" stroke="#2F619A" stroke-opacity=".7" stroke-width="1.5"/>
+  <path d="M137 82c37-1 52 6 67 22 14 14 27 18 63 0v6c-32 21-52 20-70 3-16-15-28-24-60-24Z" fill="url(#n18-link)"/>
+  <path d="M187 91c7 5 13 9 19 16 7 7 12 12 21 13a39 39 0 0 1-30-7c-5-5-10-9-16-13Z" fill="#DB4608" opacity=".86"/>
+</g></svg></svg>

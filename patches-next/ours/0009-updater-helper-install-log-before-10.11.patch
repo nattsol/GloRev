@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Updater: the privileged-helper install logs its failures on
+ OS X 10.9 and 10.10 without os_log
+
+What: The three os_log_error calls in InstallPrivilegedHelperWithId
+  (toolkit/xre/MacLaunchHelper.mm) run only on macOS 10.11 and later; below
+  that the same messages go to NSLog, without os_log's {public} markers.
+Why: Built for a 10.9 target, os_log_error calls _os_log_internal and passes
+  _os_log_default (the compiler marks both 10.11+); OS X 10.10's libSystem
+  exports neither (10.11's has both). Clang weak-imports them, so XUL loads
+  and the build's static check passes, but on 10.9 and 10.10 a failed
+  install of the update helper (a cancelled password prompt, a standard
+  user, an unsigned app) would call address 0 and crash the browser instead
+  of falling back to the manual-download notice. Reached only when
+  the updater is built (nsUpdateDriver.cpp is its only caller); present in
+  153.9.0esr already.
+OS-Range: 10.9-10.10
+Origin: ours (found by the esr153 carry, 2026-12-18).
+Security: Low. Logging only; the install path and its checks are unchanged.
+Test: a single-file compile of MacLaunchHelper.mm for macOS 10.9 with
+  -Wunguarded-availability shows no warning for these calls; on a 10.10 Mac
+  with the updater on, cancelling the helper's password prompt leaves the
+  browser running.
+In the series: since the first release built with the updater
+  (OMB_UPDATER=1, 153.9.0esr). The series carried onto esr153 79dc90212b3a
+  (patches-next/) makes the same change to that code, where the function
+  takes one more argument.
+---
+diff --git a/toolkit/xre/MacLaunchHelper.mm b/toolkit/xre/MacLaunchHelper.mm
+index 540005c8200fa39d06ddfdf8e745347dce34dc2e..9033c4e73011543c7c6d7079db92c0e3339b62e6 100644
+--- a/toolkit/xre/MacLaunchHelper.mm
++++ b/toolkit/xre/MacLaunchHelper.mm
+@@ -185,10 +185,15 @@ bool InstallPrivilegedHelperWithId(const char* helperId, os_log_t logger,
+       &authRef);
+   if (status != errAuthorizationSuccess) {
+     // AuthorizationCreate really shouldn't fail.
+-    os_log_error(
+-        logger,
+-        "AuthorizationCreate failed! NSOSStatusErrorDomain / %{public}d",
+-        (int)status);
++    if (@available(macOS 10.11, *)) {
++      os_log_error(
++          logger,
++          "AuthorizationCreate failed! NSOSStatusErrorDomain / %{public}d",
++          (int)status);
++    } else {
++      NSLog(@"AuthorizationCreate failed! NSOSStatusErrorDomain / %d",
++            (int)status);
++    }
+     return NO;
+   }
+ 
+@@ -206,10 +211,15 @@ bool InstallPrivilegedHelperWithId(const char* helperId, os_log_t logger,
+     *aIsCanceled = true;
+   }
+   if (status != errAuthorizationSuccess) {
+-    os_log_error(
+-        logger,
+-        "AuthorizationCopyRights failed! NSOSStatusErrorDomain / %{public}d",
+-        (int)status);
++    if (@available(macOS 10.11, *)) {
++      os_log_error(
++          logger,
++          "AuthorizationCopyRights failed! NSOSStatusErrorDomain / %{public}d",
++          (int)status);
++    } else {
++      NSLog(@"AuthorizationCopyRights failed! NSOSStatusErrorDomain / %d",
++            (int)status);
++    }
+   } else {
+     CFErrorRef cfError;
+     NSString* helperIdString = [NSString stringWithUTF8String:helperId];
+@@ -221,8 +231,12 @@ bool InstallPrivilegedHelperWithId(const char* helperId, os_log_t logger,
+     result = (BOOL)SMJobBless(kSMDomainSystemLaunchd,
+                               (CFStringRef)helperIdString, authRef, &cfError);
+     if (!result) {
+-      os_log_error(logger, "Unable to install helper: %ld",
+-                   CFErrorGetCode(cfError));
++      if (@available(macOS 10.11, *)) {
++        os_log_error(logger, "Unable to install helper: %ld",
++                     CFErrorGetCode(cfError));
++      } else {
++        NSLog(@"Unable to install helper: %ld", CFErrorGetCode(cfError));
++      }
+       CFRelease(cfError);
+     }
+   }

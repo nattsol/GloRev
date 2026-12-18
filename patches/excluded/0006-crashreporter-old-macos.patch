@@ -1,0 +1,594 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: crash reporter compatibility
+
+Excluded: Old-macOS edits to Breakpad, the crash reporter client and the
+  crash helper. The crash reporter is not built (--disable-crashreporter),
+  and a non-Mozilla build should not send reports to Mozilla's crash
+  servers.
+Owner: services, if crash reporting is ever wanted.
+Origin: Momiji commit 2f997ded7351.
+---
+ toolkit/crashreporter/breakpad-client/mac/handler/exception_handler.cc  |   9 +-
+ toolkit/crashreporter/breakpad-client/mac/handler/minidump_generator.cc |  26 +++-
+ toolkit/crashreporter/client/app/Cargo.toml                             |   3 +-
+ toolkit/crashreporter/client/app/src/config.rs                          |   2 +-
+ toolkit/crashreporter/client/app/src/main.rs                            |   2 +-
+ toolkit/crashreporter/client/app/src/net/http.rs                        |  11 +-
+ toolkit/crashreporter/client/app/src/net/libcurl.rs                     |  21 +++-
+ toolkit/crashreporter/client/app/src/ui/macos/mod.rs                    | 132 +++++++++++++++++---
+ toolkit/crashreporter/client/cocoabind/build.rs                         |   1 +
+ toolkit/crashreporter/crash_helper/moz.build                            |   1 +
+ toolkit/crashreporter/nsExceptionHandler.cpp                            |  23 ++++
+ 11 files changed, 201 insertions(+), 30 deletions(-)
+
+diff --git a/toolkit/crashreporter/breakpad-client/mac/handler/exception_handler.cc b/toolkit/crashreporter/breakpad-client/mac/handler/exception_handler.cc
+index f0c77d257fe59447c01dcd74fbd2cb03862fcb56..6e8fe86c4bbe8867aa62be98bf904ca479292e08 100644
+--- a/toolkit/crashreporter/breakpad-client/mac/handler/exception_handler.cc
++++ b/toolkit/crashreporter/breakpad-client/mac/handler/exception_handler.cc
+@@ -128,7 +128,7 @@ struct ExceptionReplyMessage {
+ // and may result in treating a non-fatal exception as fatal.
+ exception_mask_t s_exception_mask = EXC_MASK_BAD_ACCESS |
+ EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_BREAKPOINT |
+-EXC_MASK_CRASH | EXC_MASK_RESOURCE | EXC_MASK_GUARD;
++EXC_MASK_CRASH;
+ 
+ kern_return_t ForwardException(mach_port_t task,
+                                mach_port_t failed_thread,
+@@ -531,6 +531,13 @@ kern_return_t ForwardException(mach_port_t task, mach_port_t failed_thread,
+   // so that the current exception ports are the ones that we should be
+   // forwarding to.
+   ExceptionParameters current;
++#ifdef XP_MACOSX
++  if(__builtin_available(macOS 10.9, *)) {
++    s_exception_mask |= EXC_MASK_RESOURCE | EXC_MASK_GUARD;
++  } else if (__builtin_available(macOS 10.8, *)) {
++    s_exception_mask |= EXC_MASK_RESOURCE;
++  }
++#endif
+ 
+   current.count = EXC_TYPES_COUNT;
+   mach_port_t current_task = mach_task_self();
+diff --git a/toolkit/crashreporter/breakpad-client/mac/handler/minidump_generator.cc b/toolkit/crashreporter/breakpad-client/mac/handler/minidump_generator.cc
+index 64c01bdce4298daca1edf1364811095fc3036556..980f1ae3ed51b7f2281f25bc9fd829078fc78d50 100644
+--- a/toolkit/crashreporter/breakpad-client/mac/handler/minidump_generator.cc
++++ b/toolkit/crashreporter/breakpad-client/mac/handler/minidump_generator.cc
+@@ -57,6 +57,29 @@
+ #include "common/mac/file_id.h"
+ #include "common/mac/macho_id.h"
+ #include "common/mac/string_utilities.h"
++#include <sys/utsname.h>
++
++static int readVersion() {
++    struct utsname info;
++    if (uname(&info) != 0) {
++        return 0;
++    }
++    if (strcmp(info.sysname, "Darwin") != 0) {
++        return 0;
++    }
++    char* dot = strchr(info.release, '.');
++    if (!dot) {
++        return 0;
++    }
++    int version = atoi(info.release);
++    return version;
++}
++static int darwinVersion() {
++    static int darwin_version = readVersion();
++    return darwin_version;
++}
++using namespace mozilla;
++
+ 
+ using MacStringUtils::ConvertToString;
+ using MacStringUtils::IntegerValueAtIndex;
+@@ -1610,7 +1633,8 @@ bool MinidumpGenerator::WriteCVRecord(MDRawModule *module, int cpu_type, int cpu
+   // https://bugzilla.mozilla.org/show_bug.cgi?id=1676102.
+   while (true) {
+     if (in_memory) {
+-      if (out_of_process && !dyld_or_in_dyld_shared_cache) {
++      if ((out_of_process && !dyld_or_in_dyld_shared_cache)
++              || (darwinVersion() <= 13)) {
+         break;
+       }
+       MacFileUtilities::MachoID macho(module_path,
+diff --git a/toolkit/crashreporter/client/app/Cargo.toml b/toolkit/crashreporter/client/app/Cargo.toml
+index b936ec1b7cf12b11f18df1cc4c7a52e3d24de7a5..5627db21472640d313451086f2643b6994ab80d6 100644
+--- a/toolkit/crashreporter/client/app/Cargo.toml
++++ b/toolkit/crashreporter/client/app/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "crashreporter"
+ version = "1.0.0"
+-edition = "2021"
++edition = "2024"
+ 
+ [[bin]]
+ name = "crashreporter"
+@@ -38,6 +38,7 @@ zip = { version = "2.1.2", default-features = false }
+ block = "0.1"
+ cocoa = { package = "cocoabind", path = "../cocoabind" }
+ objc = "0.2"
++whatsys ="0.3.1"
+ 
+ [target."cfg(target_os = \"linux\")".dependencies]
+ gtk = { package = "gtkbind", path = "../gtkbind" }
+diff --git a/toolkit/crashreporter/client/app/src/config.rs b/toolkit/crashreporter/client/app/src/config.rs
+index 00eafd1d5195d33317f0b7ef0d58667ceb3266f6..9d39e0d9fdf5fda386ac248dd7873438bb349071 100644
+--- a/toolkit/crashreporter/client/app/src/config.rs
++++ b/toolkit/crashreporter/client/app/src/config.rs
+@@ -517,7 +517,7 @@ impl Config {
+                     *,
+                 };
+                 #[link(name = "Foundation", kind = "framework")]
+-                extern "system" {
++                unsafe extern "system" {
+                     fn NSSearchPathForDirectoriesInDomains(
+                         directory: usize,
+                         domain_mask: usize,
+diff --git a/toolkit/crashreporter/client/app/src/main.rs b/toolkit/crashreporter/client/app/src/main.rs
+index 1cc1df38584bcf780ffc2cdef79a3260a97a2244..b11990c114ada0bbbf71735679da049edd7d43a5 100644
+--- a/toolkit/crashreporter/client/app/src/main.rs
++++ b/toolkit/crashreporter/client/app/src/main.rs
+@@ -31,7 +31,7 @@
+ // Use the WINDOWS windows subsystem. This prevents a console window from opening with the
+ // application.
+ #![cfg_attr(windows, windows_subsystem = "windows")]
+-
++#![feature(let_chains)]
+ use crate::std::sync::Arc;
+ #[cfg(not(test))]
+ use anyhow::Context;
+diff --git a/toolkit/crashreporter/client/app/src/net/http.rs b/toolkit/crashreporter/client/app/src/net/http.rs
+index 65f16a3c628cb3db802e711532cc720e9b98b9ec..af2ded2845ce9cb98a0bced5ab3b51ebc3b72830 100644
+--- a/toolkit/crashreporter/client/app/src/net/http.rs
++++ b/toolkit/crashreporter/client/app/src/net/http.rs
+@@ -22,6 +22,15 @@ use anyhow::Context;
+ use once_cell::sync::Lazy;
+ use serde::Serialize;
+ 
++
++// Shim until min rust version 1.74 which allows std::io::Error::other
++fn error_other<E>(error: E) -> std::io::Error
++where
++    E: Into<Box<dyn std::error::Error + Send + Sync>>,
++{
++    std::io::Error::new(std::io::ErrorKind::Other, error)
++}
++
+ #[cfg(mock)]
+ use crate::std::mock::{mock_key, MockKey};
+ 
+@@ -416,7 +425,7 @@ impl MimePart<'_> {
+                     .replace(Box::new(std::io::Cursor::new(s.to_owned())))
+                     .is_some()
+                 {
+-                    return Err(std::io::Error::other(
++                    return Err(error_other(
+                         "only one MimePartContent::String supported",
+                     ));
+                 }
+diff --git a/toolkit/crashreporter/client/app/src/net/libcurl.rs b/toolkit/crashreporter/client/app/src/net/libcurl.rs
+index 20fe598044ea9d62248952cc6f578f26a58eb405..2adb376f1d1c3f76b6e26819d787aa81282611bd 100644
+--- a/toolkit/crashreporter/client/app/src/net/libcurl.rs
++++ b/toolkit/crashreporter/client/app/src/net/libcurl.rs
+@@ -58,6 +58,15 @@ const CURL_LIB_NAMES: &[&str] = if cfg!(target_os = "linux") {
+     &[]
+ };
+ 
++// Shim until min rust version 1.74 which allows error_other
++fn error_other<E>(error: E) -> std::io::Error
++where
++    E: Into<Box<dyn std::error::Error + Send + Sync>>,
++{
++    std::io::Error::new(std::io::ErrorKind::Other, error)
++}
++
++
+ #[repr(transparent)]
+ #[derive(Clone, Copy)]
+ struct CurlHandle(*mut ());
+@@ -161,7 +170,7 @@ library_binding! {
+ /// Load libcurl if possible.
+ pub fn load() -> std::io::Result<&'static Curl> {
+     static CURL: Lazy<std::io::Result<Curl>> = Lazy::new(Curl::load);
+-    CURL.as_ref().map_err(std::io::Error::other)
++    CURL.as_ref().map_err(error_other)
+ }
+ 
+ #[derive(Debug)]
+@@ -184,7 +193,7 @@ impl std::error::Error for Error {}
+ 
+ impl From<Error> for std::io::Error {
+     fn from(e: Error) -> Self {
+-        std::io::Error::other(e)
++        error_other(e)
+     }
+ }
+ 
+@@ -202,7 +211,7 @@ impl Curl {
+     pub fn easy(&self) -> std::io::Result<Easy<'_>> {
+         let handle = unsafe { (self.curl_easy_init)() };
+         if handle.0.is_null() {
+-            Err(std::io::Error::other("curl_easy_init failed"))
++            Err(error_other("curl_easy_init failed"))
+         } else {
+             Ok(Easy {
+                 lib: self,
+@@ -247,7 +256,7 @@ impl<'a> Easy<'a> {
+     pub fn mime(&self) -> std::io::Result<Mime<'a>> {
+         let handle = unsafe { (self.lib.curl_mime_init)(self.handle) };
+         if handle.0.is_null() {
+-            Err(std::io::Error::other("curl_mime_init failed"))
++            Err(error_other("curl_mime_init failed"))
+         } else {
+             Ok(Mime {
+                 lib: self.lib,
+@@ -286,7 +295,7 @@ impl<'a> Easy<'a> {
+ 
+     pub fn set_postfields(&mut self, data: impl Into<Box<[u8]>>) -> std::io::Result<()> {
+         let data = data.into();
+-        let size: c_long = data.len().try_into().map_err(std::io::Error::other)?;
++        let size: c_long = data.len().try_into().map_err(error_other)?;
+         to_result(unsafe {
+             (self.lib.curl_easy_setopt)(self.handle, CURLOPT_POSTFIELDSIZE, size)
+         })?;
+@@ -400,7 +409,7 @@ impl<'a> Mime<'a> {
+     pub fn add_part(&mut self) -> std::io::Result<MimePart<'a>> {
+         let handle = unsafe { (self.lib.curl_mime_addpart)(self.handle) };
+         if handle.0.is_null() {
+-            Err(std::io::Error::other("curl_mime_addpart failed"))
++            Err(error_other("curl_mime_addpart failed"))
+         } else {
+             Ok(MimePart {
+                 lib: self.lib,
+diff --git a/toolkit/crashreporter/client/app/src/ui/macos/mod.rs b/toolkit/crashreporter/client/app/src/ui/macos/mod.rs
+index e7503bcde841b0ec51fb6790df1c5597d28f0ec4..1a49c91f7c1dc75a27da38fad7dbdc8bd96bb571 100644
+--- a/toolkit/crashreporter/client/app/src/ui/macos/mod.rs
++++ b/toolkit/crashreporter/client/app/src/ui/macos/mod.rs
+@@ -37,6 +37,8 @@ use cocoa::{
+     NSView_NSConstraintBasedLayoutInstallingConstraints, NSView_NSConstraintBasedLayoutLayering,
+     PNSObject,
+ };
++use std::str::FromStr;
++
+ use once_cell::sync::Lazy;
+ 
+ /// https://developer.apple.com/documentation/foundation/1497293-string_encodings/nsutf8stringencoding?language=objc
+@@ -48,6 +50,36 @@ const NSControlStateValueOn: cocoa::NSControlStateValue = 1;
+ /// Constant from NSLayoutConstraint.h
+ const NSLayoutPriorityDefaultHigh: cocoa::NSLayoutPriority = 750.0;
+ 
++const MACOS_KERNEL_MAJOR_VERSION_LION: u32 = 11;
++const MACOS_KERNEL_MAJOR_VERSION_MAVERICKS: u32 = 13;
++const MACOS_KERNEL_MAJOR_VERSION_EL_CAPITAN: u32 = 15;
++const MACOS_KERNEL_MAJOR_VERSION_SIERRA: u32 = 16;
++
++#[derive(Debug, PartialEq)]
++enum ParseMacOSKernelVersionError {
++    SysCtl,
++    Malformed,
++    Parsing,
++}
++
++fn macos_kernel_major_version() -> std::result::Result<u32, ParseMacOSKernelVersionError> {
++    let ver = whatsys::kernel_version();
++    if ver.is_none() {
++        return Err(ParseMacOSKernelVersionError::SysCtl);
++    }
++    let ver = ver.unwrap();
++    let major = ver.split('.').next();
++    if major.is_none() {
++        return Err(ParseMacOSKernelVersionError::Malformed);
++    }
++    let parsed_major = u32::from_str(major.unwrap());
++    if parsed_major.is_err() {
++        return Err(ParseMacOSKernelVersionError::Parsing);
++    }
++    Ok(parsed_major.unwrap())
++}
++
++
+ mod objc;
+ 
+ /// A MacOS Cocoa UI implementation.
+@@ -600,6 +632,7 @@ impl WindowRenderer {
+             // Don't release windows when closed: we retain windows at the top-level.
+             nswindow.setReleasedWhenClosed_(runtime::NO);
+ 
++            if macos_kernel_major_version().is_ok_and(|v| v > MACOS_KERNEL_MAJOR_VERSION_LION) {
+             if let Some(close) = close {
+                 let nswindow = nswindow.weak();
+                 close.subscribe(move |&()| {
+@@ -608,7 +641,14 @@ impl WindowRenderer {
+                     }
+                 });
+             }
+-
++            } else {
++                if let Some(close) = close {
++                    let nswindow = nswindow.clone();
++                    close.subscribe(move |&()| {
++                            nswindow.close();
++                    });
++                }
++            }
+             if let Some(e) = content {
+                 // Use an NSBox as a container view so that the window's content can easily have
+                 // constraints set up relative to the parent (they can't be set relative to the
+@@ -767,6 +807,7 @@ impl ViewRenderer {
+             );
+         }
+ 
++        if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_MAVERICKS) {
+         // Set layout and writing direction based on RTL.
+         unsafe {
+             view.setUserInterfaceLayoutDirection_(if self.rtl {
+@@ -782,7 +823,7 @@ impl ViewRenderer {
+                 });
+             }
+         }
+-
++        }
+         // TODO: potentially use NSView layoutMarginsGuide when we no longer need to support macOS
+         // 10.15.
+         let outer = self.parent;
+@@ -798,6 +839,7 @@ impl ViewRenderer {
+         }
+ 
+         if !self.ignore_horizontal {
++            if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_EL_CAPITAN) {
+             unsafe {
+                 let la = view.leadingAnchor();
+                 let ta = view.trailingAnchor();
+@@ -826,9 +868,11 @@ impl ViewRenderer {
+                 }
+             }
+         }
++        }
+ 
+         if !matches!(style.vertical_alignment, Alignment::Fill) {
+-            if let Some(size) = style.vertical_size_request {
++            if let Some(size) = style.vertical_size_request  &&
++                macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_EL_CAPITAN) {
+                 unsafe {
+                     view.heightAnchor()
+                         .constraintGreaterThanOrEqualToConstant_(size as _)
+@@ -839,6 +883,7 @@ impl ViewRenderer {
+ 
+         if !self.ignore_vertical {
+             unsafe {
++                if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_EL_CAPITAN) {
+                 let ta = view.topAnchor();
+                 let ba = view.bottomAnchor();
+                 let pta = outer.topAnchor();
+@@ -865,9 +910,10 @@ impl ViewRenderer {
+                 }
+             }
+         }
++        }
+ 
+         match &style.visible {
+-            Property::Static(ref v) => {
++            Property::Static(v) => {
+                 unsafe { view.setHidden_((!v).into()) };
+             }
+             Property::Binding(b) => {
+@@ -944,28 +990,47 @@ fn render_element(
+     use model::ElementType::*;
+     Some(match element_type {
+         VBox(model::VBox { items, spacing }) => {
+-            let sv = unsafe { StrongRef::new(cocoa::NSStackView::alloc()) }.autorelease();
++            let sv: cocoa::NSView = if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_MAVERICKS) {
++                 unsafe { StrongRef::new(cocoa::NSStackView::alloc()) }.autorelease().into()
++            } else {
++                let sv = unsafe{ StrongRef::new(cocoa::NSSplitView::alloc()) }.autorelease();
++                sv.into()
++            };
+             unsafe {
+                 sv.init();
+-                sv.setOrientation_(cocoa::NSUserInterfaceLayoutOrientationVertical);
+-                sv.setAlignment_(cocoa::NSLayoutAttributeLeading);
+-                sv.setSpacing_(spacing as _);
++                if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_MAVERICKS) {
++                    std::mem::transmute::<cocoa::NSView, cocoa::NSStackView>(sv).setOrientation_(cocoa::NSUserInterfaceLayoutOrientationVertical);
++                    std::mem::transmute::<cocoa::NSView, cocoa::NSStackView>(sv).setAlignment_(cocoa::NSLayoutAttributeLeading);
++                    std::mem::transmute::<cocoa::NSView, cocoa::NSStackView>(sv).setSpacing_(spacing as _);
+                 if style.vertical_alignment != Alignment::Fill {
+                     // Make sure the vbox stays as small as its content.
+-                    sv.setHuggingPriority_forOrientation_(
++                        std::mem::transmute::<cocoa::NSView, cocoa::NSStackView>(sv).setHuggingPriority_forOrientation_(
+                         NSLayoutPriorityDefaultHigh,
+                         cocoa::NSLayoutConstraintOrientationVertical,
+                     );
+                 }
+             }
++            }
+             let renderer = ViewRenderer::new(rtl, sv, |parent, style, child| {
+                 let gravity: cocoa::NSInteger = match style.vertical_alignment {
+                     Alignment::Start | Alignment::Fill => 1,
+                     Alignment::Center => 2,
+                     Alignment::End => 3,
+                 };
++             if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_MAVERICKS) {
+                 let parent: cocoa::NSStackView = parent.try_into().unwrap();
+                 unsafe { parent.addView_inGravity_(child, gravity) };
++             } else {
++                let parent: cocoa::NSSplitView = parent.try_into().unwrap();
++                unsafe {
++                    // it's uglier with subtreeifneeded on lion because textcontainer setSize
++                    // isn't valid, so we only call it on 10.8 for now
++                    if macos_kernel_major_version().is_ok_and(|v| v > MACOS_KERNEL_MAJOR_VERSION_LION) {
++                        parent.layoutSubtreeIfNeeded();
++                    }
++                    parent.addSubview_(child)
++                };
++             };
+             })
+             .ignore_vertical(true);
+             for item in items {
+@@ -981,28 +1046,47 @@ fn render_element(
+             if affirmative_order {
+                 items.reverse();
+             }
+-            let sv = unsafe { StrongRef::new(cocoa::NSStackView::alloc()) }.autorelease();
++            let sv: cocoa::NSView = if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_MAVERICKS) {
++                 unsafe { StrongRef::new(cocoa::NSStackView::alloc()) }.autorelease().into()
++            } else {
++                 let sv = unsafe{ StrongRef::new(cocoa::NSSplitView::alloc()) }.autorelease();
++                 sv.into()
++            };
+             unsafe {
+                 sv.init();
+-                sv.setOrientation_(cocoa::NSUserInterfaceLayoutOrientationHorizontal);
+-                sv.setAlignment_(cocoa::NSLayoutAttributeTop);
+-                sv.setSpacing_(spacing as _);
+-                if style.horizontal_alignment != Alignment::Fill {
+-                    // Make sure the hbox stays as small as its content.
+-                    sv.setHuggingPriority_forOrientation_(
++                if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_MAVERICKS) {
++                    std::mem::transmute::<cocoa::NSView, cocoa::NSStackView>(sv).setOrientation_(cocoa::NSUserInterfaceLayoutOrientationHorizontal);
++                    std::mem::transmute::<cocoa::NSView, cocoa::NSStackView>(sv).setAlignment_(cocoa::NSLayoutAttributeTop);
++                    std::mem::transmute::<cocoa::NSView, cocoa::NSStackView>(sv).setSpacing_(spacing as _);
++                    if style.vertical_alignment != Alignment::Fill {
++                        // Make sure the vbox stays as small as its content.
++                        std::mem::transmute::<cocoa::NSView, cocoa::NSStackView>(sv).setHuggingPriority_forOrientation_(
+                         NSLayoutPriorityDefaultHigh,
+                         cocoa::NSLayoutConstraintOrientationHorizontal,
+                     );
+                 }
+             }
++            }
+             let renderer = ViewRenderer::new(rtl, sv, |parent, style, child| {
+                 let gravity: cocoa::NSInteger = match style.horizontal_alignment {
+                     Alignment::Start | Alignment::Fill => 1,
+                     Alignment::Center => 2,
+                     Alignment::End => 3,
+                 };
++             if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_MAVERICKS) {
+                 let parent: cocoa::NSStackView = parent.try_into().unwrap();
+                 unsafe { parent.addView_inGravity_(child, gravity) };
++             } else {
++                let parent: cocoa::NSSplitView = parent.try_into().unwrap();
++                unsafe {
++                    // it's uglier with subtreeifneeded on lion because textcontainer setSize
++                    // isn't valid, so we only call it on 10.8 for now
++                    if macos_kernel_major_version().is_ok_and(|v| v > MACOS_KERNEL_MAJOR_VERSION_LION) {
++                        parent.layoutSubtreeIfNeeded();
++                    }
++                    parent.addSubview_(child)
++                };
++             };
+             })
+             .ignore_horizontal(true);
+             for item in items {
+@@ -1027,9 +1111,19 @@ fn render_element(
+             button.into()
+         }
+         Label(model::Label { text, bold }) => {
+-            let tf = cocoa::NSTextField(unsafe {
++
++            let tf = if macos_kernel_major_version().is_ok_and(|v| v >= MACOS_KERNEL_MAJOR_VERSION_SIERRA) {
++              cocoa::NSTextField(unsafe {
+                 cocoa::NSTextField::wrappingLabelWithString_(nsstring(""))
+-            });
++              })
++            } else {
++                  let tf = cocoa::NSTextField::alloc();
++                unsafe {
++                  tf.init();
++                  tf.setStringValue_(nsstring(""));
++                };
++                tf
++            };
+             unsafe { tf.setSelectable_(runtime::NO) };
+             if bold {
+                 unsafe { tf.setFont_(cocoa::NSFont::boldSystemFontOfSize_(0.0)) };
+@@ -1119,10 +1213,12 @@ fn render_element(
+                 }
+                 {
+                     let container = tv.textContainer();
++                        if macos_kernel_major_version().is_ok_and(|v| v > MACOS_KERNEL_MAJOR_VERSION_LION) {
+                     container.setSize_(cocoa::NSSize {
+                         width: f64::MAX,
+                         height: f64::MAX,
+                     });
++                    }
+                     container.setWidthTracksTextView_(runtime::YES);
+                 }
+                 if let Some(placeholder) = placeholder {
+diff --git a/toolkit/crashreporter/client/cocoabind/build.rs b/toolkit/crashreporter/client/cocoabind/build.rs
+index 37bc50b6528e0041ee227724771c171325b87f1a..52cc78047ef7b1b545706406a45e0ba1503e997f 100644
+--- a/toolkit/crashreporter/client/cocoabind/build.rs
++++ b/toolkit/crashreporter/client/cocoabind/build.rs
+@@ -32,6 +32,7 @@ const TYPES: &[&str] = &[
+     "Proxy",
+     "RunLoop",
+     "ScrollView",
++    "SplitView",
+     "StackView",
+     "String",
+     "TextField",
+diff --git a/toolkit/crashreporter/crash_helper/moz.build b/toolkit/crashreporter/crash_helper/moz.build
+index cd9a5f5b428bc844c8aebd63fc06d51371acffbd..a6d8965a892aebfa0ace991b40e41be48afbcb09 100644
+--- a/toolkit/crashreporter/crash_helper/moz.build
++++ b/toolkit/crashreporter/crash_helper/moz.build
+@@ -23,6 +23,7 @@ else:
+         OS_LIBS += [
+             "-framework Foundation",
+         ]
++        LDFLAGS += ["-Wl,-rpath,@executable_path/./"]
+     elif CONFIG["OS_ARCH"] == "WINNT":
+         OS_LIBS += [
+             "advapi32",
+diff --git a/toolkit/crashreporter/nsExceptionHandler.cpp b/toolkit/crashreporter/nsExceptionHandler.cpp
+index 317f2049d3e03cb45e227fad2bd4fb18e5e0fa07..4a5507d9e28ed3c177a02968b391c3657363aca2 100644
+--- a/toolkit/crashreporter/nsExceptionHandler.cpp
++++ b/toolkit/crashreporter/nsExceptionHandler.cpp
+@@ -236,6 +236,9 @@ static MOZ_GLIBCXX_CONSTINIT xpstring pendingDirectory;
+ static MOZ_GLIBCXX_CONSTINIT xpstring crashReporterPath;
+ static MOZ_GLIBCXX_CONSTINIT xpstring crashHelperPath;
+ static MOZ_GLIBCXX_CONSTINIT xpstring memoryReportPath;
++#ifdef XP_MACOSX
++static MOZ_GLIBCXX_CONSTINIT xpstring libraryPath;
++#endif
+ 
+ // Where crash events should go.
+ static MOZ_GLIBCXX_CONSTINIT xpstring eventsDirectory;
+@@ -1224,6 +1227,10 @@ static bool LaunchProgram(const XP_CHAR* aProgramPath,
+     CloseHandle(pi.hThread);
+   }
+ #  elif defined(XP_MACOSX)
++  // Older dyld versions do not resolve the crash reporter's adjacent NSS
++  // dependencies through the modern executable-relative search path.
++  setenv("DYLD_LIBRARY_PATH", libraryPath.c_str(), /* overwrite */ 1);
++
+   pid_t pid = 0;
+   char* const my_argv[] = {const_cast<char*>(aProgramPath),
+                            const_cast<char*>(aMinidumpPath), nullptr};
+@@ -2054,7 +2061,23 @@ nsresult SetExceptionHandler(nsIFile* aXREDirectory, bool force /*=false*/) {
+     return rv;
+   }
+ 
++#  ifdef XP_MACOSX
++  nsCOMPtr<nsIFile> libPath;
++  rv = aXREDirectory->Clone(getter_AddRefs(libPath));
++  if (NS_WARN_IF(NS_FAILED(rv))) {
++    return rv;
++  }
++  nsAutoString libraryPath_temp;
++  rv = libPath->GetPath(libraryPath_temp);
++  if (NS_WARN_IF(NS_FAILED(rv))) {
++    return rv;
++  }
++#  endif
++
+   crashReporterPath = crashReporterPath_temp.get();
++#  ifdef XP_MACOSX
++  libraryPath = NS_ConvertUTF16toUTF8(libraryPath_temp).get();
++#  endif
+ #else
+   // On Android, we launch a service defined via MOZ_ANDROID_CRASH_HANDLER
+   const char* androidCrashHandler = PR_GetEnv("MOZ_ANDROID_CRASH_HANDLER");

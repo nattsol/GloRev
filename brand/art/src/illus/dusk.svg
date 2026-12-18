@@ -1,0 +1,38 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="258" viewBox="0 0 320 258">
+  <defs>
+    <radialGradient id="air">
+      <stop stop-color="#FFB719" stop-opacity=".23"/>
+      <stop offset=".62" stop-color="#FF9508" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#FF9508" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFE85F"/>
+      <stop offset="1" stop-color="#FF9508"/>
+    </linearGradient>
+    <linearGradient id="far" x1="0" y1="0" x2=".48" y2="1">
+      <stop stop-color="#518CC2"/>
+      <stop offset="1" stop-color="#2F619A"/>
+    </linearGradient>
+    <linearGradient id="headland" x1="0" y1="0" x2=".38" y2="1">
+      <stop stop-color="#2F619A"/>
+      <stop offset="1" stop-color="#112D60"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2=".1" y2="1">
+      <stop stop-color="#518CC2" stop-opacity=".69"/>
+      <stop offset="1" stop-color="#518CC2" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="100" cy="103" rx="93" ry="91" fill="url(#air)"/>
+  <circle cx="102" cy="113" r="39" fill="url(#sun)"/>
+  <path d="M9 153l26-19 23 1 19-9q5-2 10 0l19 10 20 3 15 9 26 2 13 10H9Z" fill="url(#far)"/>
+  <path d="M158 160l44-20 17-19 24-5 17-22q6-7 12-2l18 15 25 11v42Z" fill="url(#far)"/>
+  <path d="M5 159h310v45q-52 25-94 25-38 1-76 24-23-18-62-24-60-9-78-32Z" fill="url(#water)"/>
+  <path d="M3 147l26 6 23-9q5-2 10 1l28 17 19 3 21 11-24 3-27 10q-44 10-76-8Z" fill="url(#headland)"/>
+  <path d="M317 119l-37 15-20 1-27 21-26 3-24 15 25 7 20 13q45 13 89-7Z" fill="url(#headland)"/>
+  <path d="M3 147l26 6 23-9q5-2 10 1l28 17m227-43-37 15-20 1-27 21" fill="none" stroke="#518CC2" stroke-opacity=".68" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M108 158h26l8 2h-23Zm27 10h26l10 2h-30Zm16 12h24l8 2h-30Zm-13 14h39l-11 2h-34Z" fill="#FFB719" opacity=".63"/>
+  <path d="M68 210h43m102 2h29m-114 10h31" fill="none" stroke="#518CC2" stroke-opacity=".54" stroke-width="2" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,23 @@
+# Stub crate for build.sh step rust_std: cargo -Zbuild-std builds the standard library under this crate's profiles,
+# so they repeat what Rust's own library/Cargo.toml sets for those crates.
+cargo-features = ["profile-rustflags"]
+
+[package]
+name = "omb-std"
+version = "0.0.0"
+edition = "2021"
+
+[profile.release]
+codegen-units = 1
+
+[profile.release.package.compiler_builtins]
+codegen-units = 10000
+
+[profile.release.package.panic_abort]
+rustflags = ["-Cpanic=abort"]
+
+[profile.release.package]
+addr2line.opt-level = "s"
+gimli.opt-level = "s"
+miniz_oxide.opt-level = "s"
+rustc-demangle.opt-level = "s"

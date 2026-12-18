@@ -1,0 +1,112 @@
+Subject: [hardening] No sandbox on OS X 10.7 and 10.8 only
+
+What: Adds IsMacSandboxSupportedOnThisOS() (false when the Darwin release is
+  below 13, that is OS X 10.7 and 10.8). There, the effective content sandbox
+  level is 0, the GPU sandbox reports off, and no child process is launched
+  with sandbox arguments. On 10.9 and later nothing changes.
+Why an old macOS needs it: Mozilla never shipped these policies on 10.7 or
+  10.8 (bug 1272764 removed its 10.6 to 10.8 sandbox code in 2016), there is no
+  test machine for them, so they are untested there. Turning it off there at run time keeps the one build
+  usable on those releases without weakening any newer one. about:support on
+  10.7 and 10.8 then shows the level as 0, which is the truth.
+OS versions: 10.7 and 10.8 (the switch); no effect on 10.9 and later.
+Origin: ours. The level-0 path is Mozilla's own (MOZ_DISABLE_CONTENT_SANDBOX).
+Security-relevant: yes. It turns the sandbox off on 10.7 and 10.8, where it
+  was never on in any build.
+How to tell it works: on 10.9 and later, about:support shows level 3 and
+  tests/sandbox/probe.py shows every child sandboxed; on 10.7 and 10.8 the
+  level is 0 and the browser starts.
+---
+ ipc/glue/GeckoChildProcessHost.cpp          |  2 +-
+ security/sandbox/common/SandboxSettings.cpp | 30 ++++++++++++++++++++
+ security/sandbox/common/SandboxSettings.h   |  5 ++++
+ 3 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/ipc/glue/GeckoChildProcessHost.cpp b/ipc/glue/GeckoChildProcessHost.cpp
+index 041ef415c516cadd94460000231296701c038a88..1eddc17427e420a4b710cf3c01522996aa1fec88 100644
+--- a/ipc/glue/GeckoChildProcessHost.cpp
++++ b/ipc/glue/GeckoChildProcessHost.cpp
+@@ -734,7 +734,7 @@ bool GeckoChildProcessHost::AsyncLaunch(
+   }
+ 
+ #if defined(XP_MACOSX) && defined(MOZ_SANDBOX)
+-  if (IsMacSandboxLaunchEnabled() &&
++  if (IsMacSandboxLaunchEnabled() && IsMacSandboxSupportedOnThisOS() &&
+       !AppendMacSandboxParams(aExtraOpts.mArgs)) {
+     return false;
+   }
+diff --git a/security/sandbox/common/SandboxSettings.cpp b/security/sandbox/common/SandboxSettings.cpp
+index f7eec39d11ae4a7c0bec570cfbaef7f3571a60d8..dde51c1a5b1f1d55f3cae7ecd761a5a927e656e7 100644
+--- a/security/sandbox/common/SandboxSettings.cpp
++++ b/security/sandbox/common/SandboxSettings.cpp
+@@ -15,6 +15,11 @@
+ 
+ #include "prenv.h"
+ 
++#ifdef XP_MACOSX
++#  include <stdlib.h>
++#  include <sys/sysctl.h>
++#endif
++
+ #ifdef XP_WIN
+ #  include "nsExceptionHandler.h"
+ #  include "PDMFactory.h"
+@@ -113,10 +118,30 @@ nsIXULRuntime::ContentWin32kLockdownState GetContentWin32kLockdownState() {
+ #endif  // XP_WIN
+ }
+ 
++#if defined(XP_MACOSX)
++bool IsMacSandboxSupportedOnThisOS() {
++  // kern.osrelease is the Darwin version: 13.x is OS X 10.9, 12.x is 10.8.
++  static const bool sSupported = [] {
++    char release[32] = {0};
++    size_t len = sizeof(release) - 1;
++    if (sysctlbyname("kern.osrelease", release, &len, nullptr, 0) != 0) {
++      return true;
++    }
++    return atoi(release) >= 13;
++  }();
++  return sSupported;
++}
++#endif
++
+ int GetEffectiveContentSandboxLevel() {
+   if (PR_GetEnv("MOZ_DISABLE_CONTENT_SANDBOX")) {
+     return 0;
+   }
++#if defined(XP_MACOSX)
++  if (!IsMacSandboxSupportedOnThisOS()) {
++    return 0;
++  }
++#endif
+   int level = StaticPrefs::security_sandbox_content_level_DoNotUseDirectly();
+ #if !defined(NIGHTLY_BUILD) && defined(XP_MACOSX)
+   // On non-Nightly macOS, enforce a minimum sandbox level of 1.
+@@ -174,6 +199,11 @@ int GetEffectiveContentSandboxLevel() {
+ bool IsContentSandboxEnabled() { return GetEffectiveContentSandboxLevel() > 0; }
+ 
+ bool IsGPUSandboxEnabled() {
++#if defined(XP_MACOSX)
++  if (!IsMacSandboxSupportedOnThisOS()) {
++    return false;
++  }
++#endif
+   return Preferences::GetInt("security.sandbox.gpu.level") > 0;
+ }
+ 
+diff --git a/security/sandbox/common/SandboxSettings.h b/security/sandbox/common/SandboxSettings.h
+index 986df95ab475524e81dee4f873c3533b0ff8f98e..c09f10318748fd41f21b828c9da4efe9484a4c25 100644
+--- a/security/sandbox/common/SandboxSettings.h
++++ b/security/sandbox/common/SandboxSettings.h
+@@ -48,6 +48,11 @@ nsIXULRuntime::ContentWin32kLockdownState GetContentWin32kLockdownState();
+ 
+ #if defined(XP_MACOSX)
+ int ClampFlashSandboxLevel(const int aLevel);
++
++// False on OS X 10.7 and 10.8, where no process is sandboxed: Mozilla never
++// shipped these policies there and they are untested on those releases.
++// Every process type is sandboxed on OS X 10.9 and later.
++bool IsMacSandboxSupportedOnThisOS();
+ #endif
+ 
+ #if defined(__OpenBSD__)

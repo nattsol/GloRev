@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Screen capture: no OS permission to ask for on macOS 10.14
+
+What: nsCocoaUtils::GetScreenCapturePermissionState reports authorized when
+  the macOS 10.15 screen-recording check is not available, instead of
+  NOT_IMPLEMENTED.
+Why: Screen-recording permission only exists from macOS 10.15. On 10.7 to
+  10.13 camera-microphone-capture-old-macos already routes the check to Firefox's base
+  implementation, which reports authorized (Mozilla's behavior on every
+  platform without such a permission); on 10.14 the check reached this
+  function and failed, which blocked screen sharing.
+OS-Range: 10.12-10.14
+  Takes effect on 10.14 only.
+Origin: Momiji commit b9a49cfe5f69 ("Fix: enable screen capture permission
+  by default on legacy macOS").
+Security: Yes, privacy: nothing is bypassed, since 10.14 has
+  no screen-recording permission; Firefox's own "share your screen with
+  this site?" prompt still appears.
+Test: on 10.14 a screen-sharing test page asks which screen or window to
+  share, then shows it. On 10.10 the same works through the base path.
+---
+ widget/cocoa/nsCocoaUtils.mm | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/widget/cocoa/nsCocoaUtils.mm b/widget/cocoa/nsCocoaUtils.mm
+index 2c54f547c151114d007434b414bef9290e5841d6..cf8ce655dc14ee3bc3552daabe4430eae2026ed8 100644
+--- a/widget/cocoa/nsCocoaUtils.mm
++++ b/widget/cocoa/nsCocoaUtils.mm
+@@ -1432,8 +1432,9 @@ nsresult nsCocoaUtils::GetScreenCapturePermissionState(
+   return NS_OK;
+ }
+ 
+-  LOG("GetScreenCapturePermissionState(): nothing to do, not on 10.15+");
+-  return NS_ERROR_NOT_IMPLEMENTED;
++  LOG("nsIOSPermissionRequest not available on macOS 10.14 and earlier, enable anyway");
++  aPermissionState = nsIOSPermissionRequest::PERMISSION_STATE_AUTHORIZED;
++  return NS_OK;
+ }
+ 
+ nsresult nsCocoaUtils::RequestVideoCapturePermission(

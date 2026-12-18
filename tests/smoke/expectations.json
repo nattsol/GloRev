@@ -1,0 +1,65 @@
+{
+ "about": "Expected failures per build label. A listed check that fails is reported as xfail with the work that will fix it; one that passes is reported as xpass so the entry can be removed. until: the part whose work turns it green, or 'never' for a limit of the test machine. mode and platform, when given, limit an entry to headless or windowed runs, or to linux or mac.",
+ "labels": {
+  "linux-reference": {
+   "why": "Mozilla's own Firefox ESR for linux, used to build and debug the suite.",
+   "expected_failures": {
+    "webgl": {
+     "until": "never",
+     "mode": "headless",
+     "platform": "linux",
+     "why": "headless Firefox on linux has no GL driver (FEATURE_FAILURE_WEBGL_EXHAUSTED_DRIVERS)"
+    },
+    "compositor-hardware": {
+     "until": "never",
+     "mode": "windowed",
+     "platform": "linux",
+     "why": "the linux test display (Xvfb) has no GPU"
+    },
+    "webgl-hardware": {
+     "until": "never",
+     "mode": "windowed",
+     "platform": "linux",
+     "why": "the linux test display (Xvfb) has no GPU"
+    },
+    "services-defaults": {
+     "until": "never",
+     "why": "Mozilla's stock defaults: our build changes these (docs/SERVICES.md)"
+    }
+   }
+  },
+  "momiji-stock": {
+   "why": "The community build we start from (Momiji 153.9.0-1), to show what the suite catches.",
+   "expected_failures": {
+    "sandbox": {
+     "until": "sandbox",
+     "why": "the OS sandbox is compiled out"
+    },
+    "safebrowsing-google": {
+     "until": "services",
+     "why": "no Google Safe Browsing key"
+    },
+    "extension-unsigned-refused": {
+     "until": "services",
+     "why": "extension signing is turned off"
+    },
+    "sandbox-per-process": {
+     "until": "sandbox",
+     "why": "the OS sandbox is compiled out"
+    },
+    "services-defaults": {
+     "until": "services",
+     "why": "Momiji keeps most stock defaults"
+    },
+    "sandbox-inprocess": {
+     "until": "sandbox",
+     "why": "the OS sandbox is compiled out"
+    }
+   }
+  },
+  "omb": {
+   "why": "Our build. Entries come off as each fix lands; an empty list is the goal.",
+   "expected_failures": {}
+  }
+ }
+}

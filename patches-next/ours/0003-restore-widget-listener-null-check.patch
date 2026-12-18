@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] nsCocoaWindow: restore the null check on backing-scale
+ changes
+
+What: Puts back `if (mWidgetListener)` in
+  nsCocoaWindow::BackingScaleFactorChanged, as in Mozilla's code.
+Why: compat windows-menus-input-appkit-old-macos drops the check (a misplaced brace while adding a version
+  guard to DispatchOcclusionEvent just below), so a display or resolution
+  change on a window without a listener dereferences null.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: ours; restores Mozilla's line.
+Security: Low. Removes a crash.
+Test: on 10.10 move a window between a Retina and a non-Retina display, or
+  change the display resolution, with the browser open; no crash.
+---
+ widget/cocoa/nsCocoaWindow.mm | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/widget/cocoa/nsCocoaWindow.mm b/widget/cocoa/nsCocoaWindow.mm
+index 625d21180e0be3365ca235a15ae0e745b1f9af04..788e47d8e573a9a1c01314c94caf99663a4a5ca7 100644
+--- a/widget/cocoa/nsCocoaWindow.mm
++++ b/widget/cocoa/nsCocoaWindow.mm
+@@ -7115,10 +7115,12 @@ void nsCocoaWindow::BackingScaleFactorChanged() {
+   }
+ 
+   NotifyAPZOfDPIChange();
++  if (mWidgetListener) {
+     if (PresShell* presShell = mWidgetListener->GetPresShell()) {
+       presShell->BackingScaleFactorChanged();
+     }
+   }
++}
+ 
+ int32_t nsCocoaWindow::RoundsWidgetCoordinatesTo() {
+   if (BackingScaleFactor() == 2.0) {

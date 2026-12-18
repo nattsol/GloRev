@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] RLBox: build the old-macOS shared lock on mozglue's
+ read-write lock
+
+What: Replaces the lock compat rlbox-shared-lock-10.9-10.11 defines for
+  RLBox (mozilla::StaticRWLock) with a small lock class and two guards built
+  on mozilla::detail::RWLockImpl. The RLBox macros stay the same.
+Why: mozilla::StaticRWLock (mozilla::RWLock) lives in libxul. liblgpllibs
+  uses RLBox too (SoundTouch, which stock Firefox keeps in the wasm sandbox
+  and so do we), and cannot link against libxul: the build stops with
+  "undefined symbol: mozilla::RWLock::RWLock(char const*)" referenced from
+  media/libsoundtouch/src/RLBoxSoundTouch.o. Momiji's tree has SoundTouch
+  outside the sandbox (excluded here). RWLockImpl is the pthread
+  read-write lock under Firefox's RWLock, exported by libmozglue, which
+  every Gecko library links.
+OS-Range: 10.9-10.11
+  Applies to every macOS build, like the compat patch it corrects.
+Origin: ours.
+Security: Low. Same lock semantics (shared and exclusive pthread rwlock);
+  keeps SoundTouch in the wasm sandbox.
+Test: the build links liblgpllibs.dylib; on 10.10 a page that changes
+  playback rate (SoundTouch) plays.
+---
+ config/external/rlbox/rlbox_config.h | 47 ++++++++++++++++----
+ 1 file changed, 38 insertions(+), 9 deletions(-)
+
+diff --git a/config/external/rlbox/rlbox_config.h b/config/external/rlbox/rlbox_config.h
+index cd221b50b55064f8e2d7acdbb68d33e352ccc8eb..8be5f26df597297d4d3c5b7c376b6a13b4e77506 100644
+--- a/config/external/rlbox/rlbox_config.h
++++ b/config/external/rlbox/rlbox_config.h
+@@ -9,22 +9,51 @@
+ 
+ #ifdef XP_MACOSX
+ 
+-// RLBox uses c++17's shared_locks by default, even for the noop_sandbox
+-// However c++17 shared_lock is not supported on macOS 10.9 to 10.11
+-// Thus we use Firefox's shared lock implementation
+-// This can be removed if macOS 10.9 to 10.11 support is dropped
+-#  include "mozilla/RWLock.h"
++// RLBox uses C++17's std::shared_mutex by default, even for the noop_sandbox,
++// and libc++ provides it only from macOS 10.12. On older macOS, use mozglue's
++// read-write lock: unlike mozilla::RWLock (which lives in libxul), it is
++// reachable from every library that uses RLBox, including liblgpllibs
++// (SoundTouch). This can be removed if macOS 10.9 to 10.11 support is dropped.
++#  include "mozilla/PlatformRWLock.h"
+ namespace rlbox {
+-struct rlbox_shared_lock {
+-  mozilla::StaticRWLock rwlock;
++class rlbox_shared_lock : public mozilla::detail::RWLockImpl {
++ public:
++  void lock_shared() { readLock(); }
++  void unlock_shared() { readUnlock(); }
++  void lock() { writeLock(); }
++  void unlock() { writeUnlock(); }
++};
++class rlbox_shared_guard {
++ public:
++  explicit rlbox_shared_guard(rlbox_shared_lock& aLock) : mLock(aLock) {
++    mLock.lock_shared();
++  }
++  ~rlbox_shared_guard() { mLock.unlock_shared(); }
++  rlbox_shared_guard(const rlbox_shared_guard&) = delete;
++  rlbox_shared_guard& operator=(const rlbox_shared_guard&) = delete;
++
++ private:
++  rlbox_shared_lock& mLock;
++};
++class rlbox_unique_guard {
++ public:
++  explicit rlbox_unique_guard(rlbox_shared_lock& aLock) : mLock(aLock) {
++    mLock.lock();
++  }
++  ~rlbox_unique_guard() { mLock.unlock(); }
++  rlbox_unique_guard(const rlbox_unique_guard&) = delete;
++  rlbox_unique_guard& operator=(const rlbox_unique_guard&) = delete;
++
++ private:
++  rlbox_shared_lock& mLock;
+ };
+ }  // namespace rlbox
+ #  define RLBOX_USE_CUSTOM_SHARED_LOCK
+ #  define RLBOX_SHARED_LOCK(name) rlbox::rlbox_shared_lock name
+ #  define RLBOX_ACQUIRE_SHARED_GUARD(name, ...) \
+-    mozilla::StaticAutoReadLock name((__VA_ARGS__).rwlock)
++    rlbox::rlbox_shared_guard name(__VA_ARGS__)
+ #  define RLBOX_ACQUIRE_UNIQUE_GUARD(name, ...) \
+-    mozilla::StaticAutoWriteLock name((__VA_ARGS__).rwlock)
++    rlbox::rlbox_unique_guard name(__VA_ARGS__)
+ 
+ #endif
+ // All uses of rlbox's function and callbacks invocations are on a single

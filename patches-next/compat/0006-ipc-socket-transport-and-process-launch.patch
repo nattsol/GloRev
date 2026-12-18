@@ -1,0 +1,612 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] IPC: socket transport and process launch on old macOS
+
+What: When MOZ_LEGACY_MACOS is set (deployment target below 10.12) the IPC
+  layer uses the POSIX-socket channel and libevent message pump instead of
+  the Mach-port channel and kqueue pump, and the parent receives the
+  child's task port with a synchronous, 10-second-bounded Mach check-in.
+  The pid is read from the audit trailer directly where
+  audit_token_to_pid is missing (Lion). Process launch falls back to
+  pthread_chdir_np for the working directory before 10.15, skips the
+  10.14 responsibility disclaim, and on 10.7 marks descriptors
+  close-on-exec by hand and uses waitpid (waitid is broken there).
+Why: The Mach-port backend and kqueue pump use APIs newer than these
+  systems; posix_spawn_file_actions_addchdir_np is 10.15+.
+  pthread_chdir_np and pthread_fchdir_np are not exported by 10.10's
+  libSystem and come from macports-legacy-support (docs/THIRD-PARTY.md).
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+  Socket transport: compile-time for targets below 10.12 (so a 10.9 or
+  10.10 build uses it on every OS it runs on). chdir fallback: below 10.15.
+  10.7 only: audit pid read, close-on-exec loop, waitpid.
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  Restores the transport Firefox used on macOS until Mozilla's Mach-port
+  backend (bug 901050, Firefox 143); the 10.15 launch APIs became
+  mandatory after bug 1840752 (Firefox 117).
+Security: Yes. IPC is the boundary between content and parent processes,
+  and the check-in verifies which process sent the task port. The socket
+  transport is older Mozilla code; tests/sandbox tests it with the
+  sandbox on.
+Test: on 10.10 the browser starts its content, GPU and utility processes
+  (about:processes lists them), tabs load, and closing a tab ends its
+  process. No 10-second stall at startup (a stall means the check-in timed
+  out).
+---
+ ipc/chromium/moz.build                         |  9 ++-
+ ipc/chromium/src/base/message_loop.cc          | 12 +--
+ ipc/chromium/src/base/message_loop.h           |  7 +-
+ ipc/chromium/src/base/process_util.h           |  9 ++-
+ ipc/chromium/src/base/process_util_mac.mm      | 52 +++++++++++--
+ ipc/chromium/src/base/process_util_posix.cc    | 78 +++++++++++++++++++-
+ ipc/chromium/src/chrome/common/ipc_channel.cc  |  4 +-
+ ipc/chromium/src/chrome/common/mach_ipc_mac.cc | 28 +++++--
+ ipc/chromium/src/chrome/common/mach_ipc_mac.h  |  9 +++
+ ipc/glue/GeckoChildProcessHost.cpp             | 24 +++++-
+ ipc/glue/IOThread.cpp                          |  4 +-
+ 11 files changed, 201 insertions(+), 35 deletions(-)
+
+diff --git a/ipc/chromium/moz.build b/ipc/chromium/moz.build
+index eee352ed8bee7f90d4dc88095bd7f1220fb441af..d68ef8a4350a532f34eacb879e865bbe71d41de1 100644
+--- a/ipc/chromium/moz.build
++++ b/ipc/chromium/moz.build
+@@ -51,7 +51,7 @@ if CONFIG["TARGET_KERNEL"] == "WINNT":
+         "src/chrome/common/process_watcher_win.cc",
+     ]
+ 
+-elif CONFIG["TARGET_KERNEL"] != "Darwin":
++else:
+     UNIFIED_SOURCES += [
+         "src/base/message_pump_libevent.cc",
+     ]
+@@ -80,15 +80,18 @@ if CONFIG["TARGET_KERNEL"] != "WINNT":
+ 
+ if CONFIG["TARGET_KERNEL"] == "Darwin":
+     UNIFIED_SOURCES += [
+-        "src/base/message_pump_kqueue.cc",
+         "src/base/message_pump_mac.mm",
+         "src/base/scoped_nsautorelease_pool.mm",
+         "src/base/sys_string_conversions_mac.mm",
+         "src/base/time_mac.cc",
+-        "src/chrome/common/ipc_channel_mach.cc",
+         "src/chrome/common/mach_ipc_mac.cc",
+         "src/chrome/common/mach_message_source_mac.cc",
+     ]
++    if not CONFIG["MOZ_LEGACY_MACOS"]:
++        UNIFIED_SOURCES += [
++            "src/base/message_pump_kqueue.cc",
++            "src/chrome/common/ipc_channel_mach.cc",
++        ]
+     SOURCES += [
+         # This file cannot be built in unified mode because of the redefinition
+         # of NoOp.
+diff --git a/ipc/chromium/src/base/message_loop.cc b/ipc/chromium/src/base/message_loop.cc
+index a22d37212bbf344da1e7a361e7fd076423d801d3..8a2a607ce2d865671f6df37dc00ce03e4b0e1c69 100644
+--- a/ipc/chromium/src/base/message_loop.cc
++++ b/ipc/chromium/src/base/message_loop.cc
+@@ -21,9 +21,11 @@
+ 
+ #if defined(XP_DARWIN)
+ #  include "base/message_pump_mac.h"
+-#  include "base/message_pump_kqueue.h"
++#  if !defined(MOZ_LEGACY_MACOS)
++#    include "base/message_pump_kqueue.h"
++#  endif
+ #endif
+-#if defined(XP_UNIX) && !defined(XP_DARWIN)
++#if defined(XP_UNIX) && (!defined(XP_DARWIN) || defined(MOZ_LEGACY_MACOS))
+ #  include "base/message_pump_libevent.h"
+ #endif
+ #if defined(XP_LINUX) || defined(__DragonFly__) || defined(XP_FREEBSD) || \
+@@ -282,7 +284,7 @@ MessageLoop::MessageLoop(Type type, nsISerialEventTarget* aEventTarget)
+     pump_ = new base::MessagePumpForUI();
+ #  endif  // XP_LINUX
+   } else if (type_ == TYPE_IO) {
+-#  if defined(XP_DARWIN)
++#  if defined(XP_DARWIN) && !defined(MOZ_LEGACY_MACOS)
+     pump_ = new base::MessagePumpKqueue();
+ #  else
+     pump_ = new base::MessagePumpLibevent();
+@@ -708,7 +710,7 @@ bool MessageLoopForIO::WaitForIOCompletion(DWORD timeout, IOHandler* filter) {
+   return pump_io()->WaitForIOCompletion(timeout, filter);
+ }
+ 
+-#elif defined(XP_DARWIN)
++#elif defined(XP_DARWIN) && !defined(MOZ_LEGACY_MACOS)
+ 
+ bool MessageLoopForIO::WatchFileDescriptor(int fd, bool persistent, Mode mode,
+                                            FileDescriptorWatcher* controller,
+@@ -723,9 +725,7 @@ bool MessageLoopForIO::WatchMachReceivePort(mach_port_t port,
+                                             MachPortWatcher* delegate) {
+   return pump_kqueue()->WatchMachReceivePort(port, controller, delegate);
+ }
+-
+ #else
+-
+ bool MessageLoopForIO::WatchFileDescriptor(int fd, bool persistent, Mode mode,
+                                            FileDescriptorWatcher* controller,
+                                            Watcher* delegate) {
+diff --git a/ipc/chromium/src/base/message_loop.h b/ipc/chromium/src/base/message_loop.h
+index 379679079a4071d1ecba6765150111abf311d20a..e7e7289becc8ac063ba626d8e80faad250e4d761 100644
+--- a/ipc/chromium/src/base/message_loop.h
++++ b/ipc/chromium/src/base/message_loop.h
+@@ -17,7 +17,7 @@
+ // We need this to declare base::MessagePumpWin::Dispatcher, which we should
+ // really just eliminate.
+ #  include "base/message_pump_win.h"
+-#elif defined(XP_DARWIN)
++#elif defined(XP_DARWIN) && !defined(MOZ_LEGACY_MACOS)
+ #  include "base/message_pump_kqueue.h"
+ #else
+ #  include "base/message_pump_libevent.h"
+@@ -322,7 +322,7 @@ class MessageLoop : public base::MessagePump::Delegate {
+   base::MessagePumpWin* pump_win() {
+     return static_cast<base::MessagePumpWin*>(pump_.get());
+   }
+-#elif defined(XP_DARWIN)
++#elif defined(XP_DARWIN) && !defined(MOZ_LEGACY_MACOS)
+   base::MessagePumpKqueue* pump_kqueue() {
+     return static_cast<base::MessagePumpKqueue*>(pump_.get());
+   }
+@@ -524,7 +524,7 @@ class MessageLoopForIO : public MessageLoop {
+     return static_cast<base::MessagePumpForIO*>(pump_.get());
+   }
+ 
+-#elif defined(XP_DARWIN)
++#elif defined(XP_DARWIN) && !defined(MOZ_LEGACY_MACOS)
+ 
+   typedef base::MessagePumpKqueue::Watcher Watcher;
+   typedef base::MessagePumpKqueue::FileDescriptorWatcher FileDescriptorWatcher;
+@@ -545,7 +545,6 @@ class MessageLoopForIO : public MessageLoop {
+   bool WatchMachReceivePort(mach_port_t port,
+                             MachPortWatchController* controller,
+                             MachPortWatcher* delegate);
+-
+ #else
+   typedef base::MessagePumpLibevent::Watcher Watcher;
+   typedef base::MessagePumpLibevent::FileDescriptorWatcher
+diff --git a/ipc/chromium/src/base/process_util.h b/ipc/chromium/src/base/process_util.h
+index 99f64ae4913ceb3fe39d7445c10b3f178e5e70ce..672417cd68006240df48081353aca8e9de8166ae 100644
+--- a/ipc/chromium/src/base/process_util.h
++++ b/ipc/chromium/src/base/process_util.h
+@@ -94,12 +94,19 @@ void CloseProcessHandle(ProcessHandle process);
+ ProcessId GetProcId(ProcessHandle process);
+ 
+ #if defined(XP_UNIX)
++#  if defined(XP_MACOSX)
++// Sets all file descriptors to close on exec except for stdin, stdout
++// and stderr.
++// TODO(agl): remove this function
++// WARNING: do not use. It's inherently race-prone in the face of
++// multi-threading.
++void SetAllFDsToCloseOnExec();
++#  endif
+ // Close all file descriptors, except for std{in,out,err} and those
+ // for which the given function returns true.  Only call this function
+ // in a child process where you know that there aren't any other
+ // threads.
+ void CloseSuperfluousFds(void* aCtx, bool (*aShouldPreserve)(void*, int));
+-
+ typedef std::vector<std::pair<int, int> > file_handle_mapping_vector;
+ typedef std::map<std::string, std::string> environment_map;
+ 
+diff --git a/ipc/chromium/src/base/process_util_mac.mm b/ipc/chromium/src/base/process_util_mac.mm
+index 99d181fae7f3b504080b088e535932ce92b81787..7c469cddc96c1e1828081199273b5ef149c8c15d 100644
+--- a/ipc/chromium/src/base/process_util_mac.mm
++++ b/ipc/chromium/src/base/process_util_mac.mm
+@@ -22,9 +22,9 @@
+ #include "mozilla/ipc/LaunchError.h"
+ 
+ extern "C" {
+-// N.B. the syscalls are available back to 10.5, but the C wrappers
+-// only in 10.12.  Fortunately, 10.15 is our current baseline.
+-int pthread_fchdir_np(int fd) API_AVAILABLE(macosx(10.12));
++// MacPorts Legacy Support provides these wrappers on older systems.
++int pthread_chdir_np(const char* dir);
++int pthread_fchdir_np(int fd);
+ 
+ int responsibility_spawnattrs_setdisclaim(posix_spawnattr_t attrs, int disclaim)
+     API_AVAILABLE(macosx(10.14));
+@@ -84,15 +84,43 @@ Result<Ok, LaunchError> LaunchApp(const std::vector<std::string>& argv,
+     }
+   }
+ 
++
++  // macOS 10.15 allows adding a chdir operation to the file actions;
++  // this ought to be part of the standard but sadly is not.  On older
++  // versions, we can use a different nonstandard extension:
++  // pthread_{f,}chdir_np, so we can temporarily change the calling
++  // thread's cwd (which is then inherited by the child) without
++  // disturbing other threads, and then restore it afterwards.
++  int old_cwd_fd = -1;
+   if (!options.workdir.empty()) {
+-    int rv = posix_spawn_file_actions_addchdir_np(&file_actions,
+-                                                  options.workdir.c_str());
++    if (@available(macOS 10.15, *)) {
++      int rv = posix_spawn_file_actions_addchdir_np(&file_actions, options.workdir.c_str());
+     if (rv != 0) {
+       DLOG(WARNING) << "posix_spawn_file_actions_addchdir_np failed";
+       return Err(LaunchError("posix_spawn_file_actions_addchdir", rv));
+     }
++    } else {
++      old_cwd_fd = open(".", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
++      if (old_cwd_fd < 0) {
++        DLOG(WARNING) << "open(\".\") failed";
++        return Err(LaunchError("open", errno));
++      }
++      if (pthread_chdir_np(options.workdir.c_str()) != 0) {
++        DLOG(WARNING) << "pthread_chdir_np failed";
++        return Err(LaunchError("pthread_chdir_np", errno));
++      }
++     }
+   }
+ 
++  auto thread_cwd_guard = mozilla::MakeScopeExit([old_cwd_fd] {
++    if (old_cwd_fd >= 0) {
++      if (pthread_fchdir_np(old_cwd_fd) != 0) {
++        DLOG(ERROR) << "pthread_fchdir_np failed; thread is in the wrong directory!";
++      }
++      close(old_cwd_fd);
++    }
++  });
++
+   // Initialize spawn attributes.
+   posix_spawnattr_t spawnattr;
+   err = posix_spawnattr_init(&spawnattr);
+@@ -102,7 +130,6 @@ Result<Ok, LaunchError> LaunchApp(const std::vector<std::string>& argv,
+   }
+   auto spawnattr_guard = mozilla::MakeScopeExit(
+       [&spawnattr] { posix_spawnattr_destroy(&spawnattr); });
+-
+ #if defined(XP_MACOSX) && defined(__aarch64__)
+   if (options.arch == PROCESS_ARCH_X86_64) {
+     cpu_type_t cpu_pref = CPU_TYPE_X86_64;
+@@ -118,13 +145,20 @@ Result<Ok, LaunchError> LaunchApp(const std::vector<std::string>& argv,
+ #endif
+ 
+   if (options.disclaim) {
++    if (@available(macOS 10.14, *)) {
+     int err = responsibility_spawnattrs_setdisclaim(&spawnattr, 1);
+     if (err != 0) {
+       DLOG(WARNING) << "responsibility_spawnattrs_setdisclaim failed";
+       return Err(LaunchError("responsibility_spawnattrs_setdisclaim", err));
+     }
+   }
++  }
+ 
++  // thanks to @kencu at macports for suggesting posix_spawn has problems on
++  // 10.7. he was close, but it turns out its the POSIX_SPAWN_CLOEXEC_DEFAULT
++  // flag on the spawn attributes. kudos to the @textmate lads for confirming it (a9397 notes):
++  // https://github.com/textmate/textmate/blob/master/Applications/TextMate/about/Changes.md
++  if (@available(macOS 10.8, *)) {
+   // Prevent the child process from inheriting any file descriptors
+   // that aren't named in `file_actions`.  (This is an Apple-specific
+   // extension to posix_spawn.)
+@@ -142,7 +176,11 @@ Result<Ok, LaunchError> LaunchApp(const std::vector<std::string>& argv,
+       return Err(LaunchError("posix_spawn_file_actions_addinherit_np", err));
+     }
+   }
+-
++  } else {
++    // Make sure we don't leak any FDs to the child process by marking all FDs
++    // as close-on-exec.
++    SetAllFDsToCloseOnExec();
++  }
+   int pid = 0;
+   err = posix_spawnp(&pid, argv_copy[0], &file_actions, &spawnattr, argv_copy,
+                      vars.get());
+diff --git a/ipc/chromium/src/base/process_util_posix.cc b/ipc/chromium/src/base/process_util_posix.cc
+index b9382c3309207a5ca92aefe2fd358bf45264cbea..11c1179155135c0e1c6666a3b7f6bbde09f52085 100644
+--- a/ipc/chromium/src/base/process_util_posix.cc
++++ b/ipc/chromium/src/base/process_util_posix.cc
+@@ -197,11 +197,48 @@ void CloseSuperfluousFds(void* aCtx, bool (*aShouldPreserve)(void*, int)) {
+   }
+ }
+ 
++// Sets all file descriptors to close on exec except for stdin, stdout
++// and stderr.
++// TODO(agl): Remove this function. It's fundamentally broken for multithreaded
++// apps.
++void SetAllFDsToCloseOnExec() {
++#if defined(XP_LINUX)
++  const char fd_dir[] = "/proc/self/fd";
++#elif defined(XP_MACOSX) || defined(XP_FREEBSD)
++  const char fd_dir[] = "/dev/fd";
++#endif
++  ScopedDIR dir_closer(opendir(fd_dir));
++  DIR *dir = dir_closer.get();
++  if (NULL == dir) {
++    DLOG(ERROR) << "Unable to open " << fd_dir;
++    return;
++  }
++  struct dirent *ent;
++  while ((ent = readdir(dir))) {
++    // Skip . and .. entries.
++    if (ent->d_name[0] == '.')
++      continue;
++    int i = atoi(ent->d_name);
++    // We don't close stdin, stdout or stderr.
++    if (i <= STDERR_FILENO)
++      continue;
++    int flags = fcntl(i, F_GETFD);
++    if ((flags == -1) || (fcntl(i, F_SETFD, flags | FD_CLOEXEC) == -1)) {
++      DLOG(ERROR) << "fcntl failure.";
++    }
++  }
++}
++
+ ProcessStatus WaitForProcess(ProcessHandle handle, BlockingWait blocking,
+                              int* info_out) {
+   *info_out = 0;
+ 
+ #if defined(MOZ_ENABLE_FORKSERVER) || !defined(HAVE_WAITID)
++# ifdef XP_MACOSX //have to do the same for 10.7 so it's a bit ugly
++    if (__builtin_available(macOS 10.8, *)) {
++        //nop. the negation of this check does not work the same way.
++    } else {
++# endif
+   auto handleStatus = [&](int status) -> ProcessStatus {
+     if (WIFEXITED(status)) {
+       *info_out = WEXITSTATUS(status);
+@@ -214,8 +251,11 @@ ProcessStatus WaitForProcess(ProcessHandle handle, BlockingWait blocking,
+     LOG_AND_ASSERT << "unexpected wait status: " << status;
+     return ProcessStatus::Error;
+   };
++#ifdef XP_MACOSX
++  }
++#endif
++  }
+ #endif
+-
+   auto handleForkServer = [&]() -> mozilla::Maybe<ProcessStatus> {
+ #ifdef MOZ_ENABLE_FORKSERVER
+     if (errno != ECHILD || !mozilla::ipc::ForkServiceChild::WasUsed()) {
+@@ -250,6 +290,10 @@ ProcessStatus WaitForProcess(ProcessHandle handle, BlockingWait blocking,
+   const int maybe_wnohang = (blocking == BlockingWait::No) ? WNOHANG : 0;
+ 
+ #ifdef HAVE_WAITID
++#ifdef XP_MACOSX
++  //10.8 and higher have a working waitid, broken on 10.7 and lower
++  if (__builtin_available(macOS 10.8, *)) {
++#endif
+   // We use `WNOWAIT` to read the process status without
+   // side-effecting it, in case it's something unexpected like a
+   // ptrace-stop for the crash reporter.  If is an exit, the call is
+@@ -316,6 +360,38 @@ ProcessStatus WaitForProcess(ProcessHandle handle, BlockingWait blocking,
+   DCHECK(si.si_code == old_si_code);
+   return status;
+ 
++#ifdef XP_MACOSX
++  } else {
++    //use the exact same code jed put below for openbsd, for 10.7 and lower
++    //it's redundant, but nothing else we can do.
++    int status;
++    const int result = waitpid(handle, &status, maybe_wnohang);
++    if (result == -1) {
++      *info_out = errno;
++      if (auto forkServerReturn = handleForkServer()) {
++        return *forkServerReturn;
++      }
++
++      CHROMIUM_LOG(ERROR) << "waitpid failed pid:" << handle
++                          << " errno:" << errno;
++      return ProcessStatus::Error;
++    }
++    if (result == 0) {
++      return ProcessStatus::Running;
++    }
++
++    if (WIFEXITED(status)) {
++      *info_out = WEXITSTATUS(status);
++      return ProcessStatus::Exited;
++    }
++    if (WIFSIGNALED(status)) {
++      *info_out = WTERMSIG(status);
++      return ProcessStatus::Killed;
++    }
++    LOG_AND_ASSERT << "unexpected wait status: " << status;
++    return ProcessStatus::Error;
++  }
++#endif
+ #else   // no waitid
+ 
+   int status;
+diff --git a/ipc/chromium/src/chrome/common/ipc_channel.cc b/ipc/chromium/src/chrome/common/ipc_channel.cc
+index 777c67e14c41020223e7e703516f53c40b84137a..b32e1ae1bec79bd5187e0ef5f1e768422e9d797c 100644
+--- a/ipc/chromium/src/chrome/common/ipc_channel.cc
++++ b/ipc/chromium/src/chrome/common/ipc_channel.cc
+@@ -12,7 +12,7 @@
+ #else
+ #  include "chrome/common/ipc_channel_posix.h"
+ #endif
+-#ifdef XP_DARWIN
++#if defined(XP_DARWIN) && !defined(MOZ_LEGACY_MACOS)
+ #  include "chrome/common/ipc_channel_mach.h"
+ #endif
+ 
+@@ -35,7 +35,7 @@ already_AddRefed<Channel> Channel::Create(ChannelHandle pipe, Mode mode,
+                                                 other_pid);
+ #endif
+   }
+-#if XP_DARWIN
++#if defined(XP_DARWIN) && !defined(MOZ_LEGACY_MACOS)
+   if (auto* receive = std::get_if<mozilla::UniqueMachReceiveRight>(&pipe)) {
+     return mozilla::MakeAndAddRef<ChannelMach>(std::move(*receive), nullptr,
+                                                mode, other_pid);
+diff --git a/ipc/chromium/src/chrome/common/mach_ipc_mac.cc b/ipc/chromium/src/chrome/common/mach_ipc_mac.cc
+index 78d902a48a9163d1a8e3c1a7be30cef61dd337de..6279f30770b9fb077b01fb28e60ca90054302cab 100644
+--- a/ipc/chromium/src/chrome/common/mach_ipc_mac.cc
++++ b/ipc/chromium/src/chrome/common/mach_ipc_mac.cc
+@@ -5,16 +5,22 @@
+ #include "chrome/common/mach_ipc_mac.h"
+ 
+ #include "base/logging.h"
+-#include "base/message_loop.h"
++#if !defined(MOZ_LEGACY_MACOS)
++#  include "base/message_loop.h"
++#endif
+ #include "base/string_util.h"
+ #include "mozilla/GeckoArgs.h"
+-#include "mozilla/ipc/IOThread.h"
++#if !defined(MOZ_LEGACY_MACOS)
++#  include "mozilla/ipc/IOThread.h"
++#endif
+ #include "mozilla/Result.h"
+ #include "mozilla/ResultVariant.h"
+ #include "mozilla/ScopeExit.h"
+ #include "mozilla/UniquePtrExtensions.h"
+ #include "nsDebug.h"
+-#include "nsXULAppAPI.h"
++#if !defined(MOZ_LEGACY_MACOS)
++#  include "nsXULAppAPI.h"
++#endif
+ 
+ #ifdef XP_MACOSX
+ #  include <bsm/libbsm.h>
+@@ -189,10 +195,15 @@ bool MachChildProcessCheckIn(
+ }
+ 
+ //==============================================================================
++#if defined(MOZ_LEGACY_MACOS)
++mozilla::Result<mozilla::Ok, mozilla::ipc::LaunchError>
++MachHandleProcessCheckIn(
++#else
+ namespace {
+ 
+ mozilla::Result<mozilla::Ok, mozilla::ipc::LaunchError>
+ MachHandleProcessCheckInSync(
++#endif
+     mach_port_t endpoint, pid_t child_pid, mach_msg_timeout_t timeout,
+     const std::vector<mozilla::UniqueMachSendRight>& send_rights,
+     std::vector<mozilla::UniqueMachReceiveRight>& receive_rights,
+@@ -243,7 +254,13 @@ MachHandleProcessCheckInSync(
+   }
+ 
+   // Ensure the message was sent by the newly spawned child process.
+-  if (audit_token_to_pid(request.trailer.msgh_audit) != child_pid) {
++#if defined(MOZ_LEGACY_MACOS)
++  // audit_token_to_pid was not exported by the OpenBSM shipped with Lion.
++  const pid_t audit_pid = request.trailer.msgh_audit.val[5];
++#else
++  const pid_t audit_pid = audit_token_to_pid(request.trailer.msgh_audit);
++#endif
++  if (audit_pid != child_pid) {
+     CHROMIUM_LOG(ERROR) << "task_t was not sent by child process";
+     return Err(LaunchError("audit_token_to_pid"));
+   }
+@@ -316,6 +333,7 @@ MachHandleProcessCheckInSync(
+   return Ok();
+ }
+ 
++#if !defined(MOZ_LEGACY_MACOS)
+ class MachCheckInListener : public MessageLoopForIO::MachPortWatcher {
+  public:
+   MachCheckInListener(
+@@ -423,5 +441,5 @@ RefPtr<MachHandleProcessCheckInPromise> MachHandleProcessCheckIn(
+       ->Start(timeout);
+   return promise;
+ }
+-
++#endif
+ #endif
+diff --git a/ipc/chromium/src/chrome/common/mach_ipc_mac.h b/ipc/chromium/src/chrome/common/mach_ipc_mac.h
+index 21cdf14936e56787de79e0f236dcb9dd300b14c8..e18eed0ae76649c6899366d0476ff6b142ba7865 100644
+--- a/ipc/chromium/src/chrome/common/mach_ipc_mac.h
++++ b/ipc/chromium/src/chrome/common/mach_ipc_mac.h
+@@ -51,6 +51,14 @@ bool MachChildProcessCheckIn(
+ //==============================================================================
+ // Called by MacProcessLauncher to transfer ports to the child process, and
+ // acquire the child process task port.
++#  if defined(MOZ_LEGACY_MACOS)
++mozilla::Result<mozilla::Ok, mozilla::ipc::LaunchError>
++MachHandleProcessCheckIn(
++    mach_port_t endpoint, pid_t child_pid, mach_msg_timeout_t timeout,
++    const std::vector<mozilla::UniqueMachSendRight>& send_rights,
++    std::vector<mozilla::UniqueMachReceiveRight>& receive_rights,
++    task_t* child_task);
++#  else
+ using MachHandleProcessCheckInPromise =
+     mozilla::MozPromise<task_t, mozilla::ipc::LaunchError, true>;
+ RefPtr<MachHandleProcessCheckInPromise> MachHandleProcessCheckIn(
+@@ -58,6 +66,7 @@ RefPtr<MachHandleProcessCheckInPromise> MachHandleProcessCheckIn(
+     mozilla::TimeDuration timeout,
+     std::vector<mozilla::UniqueMachSendRight> send_rights,
+     std::vector<mozilla::UniqueMachReceiveRight> receive_rights);
++#  endif
+ #endif
+ 
+ #endif  // BASE_MACH_IPC_MAC_H_
+diff --git a/ipc/glue/GeckoChildProcessHost.cpp b/ipc/glue/GeckoChildProcessHost.cpp
+index d88e8ba8f1bbdda94a3e86781b946b2243b5b757..041ef415c516cadd94460000231296701c038a88 100644
+--- a/ipc/glue/GeckoChildProcessHost.cpp
++++ b/ipc/glue/GeckoChildProcessHost.cpp
+@@ -1537,9 +1537,24 @@ RefPtr<ProcessLaunchPromise> MacProcessLauncher::DoLaunch() {
+       XRE_GetAsyncIOEventTarget(), __func__,
+       [self = RefPtr{this}](
+           LaunchResults&& aResults) -> RefPtr<ProcessLaunchPromise> {
+-        // Wait for the child process to send us its 'task_t' data, then
+-        // send it the mach send/receive rights which are being passed on
+-        // the commandline.
++#if defined(MOZ_LEGACY_MACOS)
++        // The asynchronous check-in listener uses the kqueue message pump,
++        // whose implementation depends on APIs newer than Lion. Perform the
++        // same bounded Mach handshake synchronously on the IPC I/O thread.
++        constexpr mach_msg_timeout_t kCheckInTimeoutMs = 10000;
++        auto result = MachHandleProcessCheckIn(
++            self->mParentRecvPort.get(), base::GetProcId(aResults.mHandle),
++            kCheckInTimeoutMs, self->mChildArgs.mSendRights,
++            self->mChildArgs.mReceiveRights, &aResults.mChildTask);
++        if (result.isErr()) {
++          return ProcessLaunchPromise::CreateAndReject(result.unwrapErr(),
++                                                       __func__);
++        }
++        return ProcessLaunchPromise::CreateAndResolve(std::move(aResults),
++                                                      __func__);
++#else
++        // Wait for the child process to send us its 'task_t' data, then send it
++        // the Mach rights supplied on the command line.
+         return MachHandleProcessCheckIn(
+                    std::move(self->mParentRecvPort),
+                    base::GetProcId(aResults.mHandle),
+@@ -1548,7 +1563,7 @@ RefPtr<ProcessLaunchPromise> MacProcessLauncher::DoLaunch() {
+                    std::move(self->mChildArgs.mReceiveRights))
+             ->Then(
+                 XRE_GetAsyncIOEventTarget(), __func__,
+-                [self, results = std::move(aResults)](task_t aTask) mutable {
++                [results = std::move(aResults)](task_t aTask) mutable {
+                   results.mChildTask = aTask;
+                   return ProcessLaunchPromise::CreateAndResolve(
+                       std::move(results), __func__);
+@@ -1557,6 +1572,7 @@ RefPtr<ProcessLaunchPromise> MacProcessLauncher::DoLaunch() {
+                   return ProcessLaunchPromise::CreateAndReject(aError,
+                                                                __func__);
+                 });
++#endif
+       },
+       [](LaunchError aError) {
+         return ProcessLaunchPromise::CreateAndReject(aError, __func__);
+diff --git a/ipc/glue/IOThread.cpp b/ipc/glue/IOThread.cpp
+index f206791e02c3c50b2de8f03edc7e7a613a750bbc..ec21c400c1cb402e18c63c8b28aa0eafa28b3d3c 100644
+--- a/ipc/glue/IOThread.cpp
++++ b/ipc/glue/IOThread.cpp
+@@ -13,7 +13,7 @@
+ #if defined(XP_WIN)
+ #  include "chrome/common/ipc_channel_win.h"
+ #else
+-#  if defined(XP_DARWIN)
++#  if defined(XP_DARWIN) && !defined(MOZ_LEGACY_MACOS)
+ #    include "chrome/common/ipc_channel_mach.h"
+ #  endif
+ #  include "chrome/common/ipc_channel_posix.h"
+@@ -82,7 +82,7 @@ IOThreadParent::IOThreadParent() : IOThread("IPC I/O Parent") {
+ #if defined(XP_WIN)
+     return &IPC::ChannelWin::sKind;
+ #else
+-#  if defined(XP_DARWIN)
++#  if defined(XP_DARWIN) && !defined(MOZ_LEGACY_MACOS)
+     if (Preferences::GetBool("dom.ipc.backend.mach")) {
+       return &IPC::ChannelMach::sKind;
+     }

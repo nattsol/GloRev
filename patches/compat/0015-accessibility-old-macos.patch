@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Accessibility on old macOS
+
+What: Accessibility code avoids APIs newer than the running system: custom
+  actions only on 10.13 and later, older NSAccessibility calls.
+Why: VoiceOver and other assistive tools query these objects; a missing
+  selector crashes the browser.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+Security: None.
+Test: on 10.10 turn on VoiceOver (Cmd-F5) and move through a page's
+  headings and links; the browser keeps running.
+---
+ accessible/xpcom/xpcAccessibleMacInterface.mm | 29 ++++++++++++--------
+ 1 file changed, 18 insertions(+), 11 deletions(-)
+
+diff --git a/accessible/xpcom/xpcAccessibleMacInterface.mm b/accessible/xpcom/xpcAccessibleMacInterface.mm
+index 6701503b9ac906f2e3ed913c12964909e35c3981..8639020e6fc1320c1970dd56c97c4d39928920ff 100644
+--- a/accessible/xpcom/xpcAccessibleMacInterface.mm
++++ b/accessible/xpcom/xpcAccessibleMacInterface.mm
+@@ -103,13 +103,6 @@ xpcAccessibleMacInterface::GetParameterizedAttributeNames(
+   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE)
+ }
+ 
+-// Return a string that uniquely identifies a custom action.
+-static NSString* GetCustomActionName(NSAccessibilityCustomAction* action) {
+-  return [NSString stringWithFormat:@"Name:%@ Target:%@ Selector:%@",
+-                                    [action name], [action target],
+-                                    NSStringFromSelector([action selector])];
+-}
+-
+ NS_IMETHODIMP
+ xpcAccessibleMacInterface::GetActionNames(nsTArray<nsString>& aActionNames) {
+   NS_OBJC_BEGIN_TRY_BLOCK_RETURN
+@@ -124,15 +117,19 @@ xpcAccessibleMacInterface::GetActionNames(nsTArray<nsString>& aActionNames) {
+     aActionNames.AppendElement(actionName);
+   }
+ 
++  // custom actions are only available on 10.13 and up
++  if (@available(macOS 10.13, *)) {
+   if (NSArray* customActions = [mNativeObject accessibilityCustomActions]) {
+     for (id action in customActions) {
+       nsAutoString actionName;
+-      NSString* actionNameStr = GetCustomActionName(action);
++        NSString* actionNameStr = [NSString stringWithFormat:@"Name:%@ Target:%@ Selector:%@",
++                           [action name], [action target],
++                           NSStringFromSelector([action selector])];
+       nsCocoaUtils::GetStringForNSString(actionNameStr, actionName);
+       aActionNames.AppendElement(actionName);
+     }
+   }
+-
++  }
+   return NS_OK;
+ 
+   NS_OBJC_END_TRY_BLOCK_RETURN(NS_ERROR_FAILURE)
+@@ -151,15 +148,20 @@ xpcAccessibleMacInterface::GetActionDescription(const nsAString& aActionName,
+ 
+   // First search custom actions, since `accessibilityActionDescription` will
+   // just return the provided name if no description is found.
++  //custom actions are only available on 10.13 and up.
++  if (@available(macos 10.13, *)) {
+   if (NSArray* customActions = [mNativeObject accessibilityCustomActions]) {
+     for (id action in customActions) {
+-      NSString* actionNameStr = GetCustomActionName(action);
++        NSString* actionNameStr = [NSString stringWithFormat:@"Name:%@ Target:%@ Selector:%@",
++                           [action name], [action target],
++                           NSStringFromSelector([action selector])];
+       if ([actionNameStr isEqualToString:actionName]) {
+         nsCocoaUtils::GetStringForNSString([action name], aDescription);
+         return NS_OK;
+       }
+     }
+   }
++  }
+ 
+   NSString* description =
+       [mNativeObject accessibilityActionDescription:actionName];
+@@ -180,15 +182,20 @@ xpcAccessibleMacInterface::PerformAction(const nsAString& aActionName) {
+ 
+   // First search custom actions, since `accessibilityPerformAction` will
+   // silently fail on unknown action names.
++  // custom actions are only available on 10.13 and up
++  if (@available(macOS 10.13, *)) {
+   if (NSArray* customActions = [mNativeObject accessibilityCustomActions]) {
+     for (id action in customActions) {
+-      NSString* actionNameStr = GetCustomActionName(action);
++        NSString* actionNameStr = [NSString stringWithFormat:@"Name:%@ Target:%@ Selector:%@",
++                           [action name], [action target],
++                           NSStringFromSelector([action selector])];
+       if ([actionNameStr isEqualToString:actionName]) {
+         [[action target] performSelector:[action selector]];
+         return NS_OK;
+       }
+     }
+   }
++  }
+ 
+   [mNativeObject accessibilityPerformAction:actionName];
+ 

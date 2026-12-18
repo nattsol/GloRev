@@ -1,0 +1,1471 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Video decoding: VideoToolbox linked at run time
+
+What: Loads CoreMedia, CoreVideo and VideoToolbox with dlopen/dlsym and
+  checks each symbol before use, falls back where newer VideoToolbox calls
+  are missing (encoder and decoder), weak-links VTIsHardwareDecodeSupported
+  (10.13+).
+Why: Several VideoToolbox and CoreVideo symbols Mozilla links directly
+  were added in macOS 10.8 to 10.13, so direct linking stops the app
+  loading on older systems.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  The 10.7-only VDA decoder Momiji also restores is not carried
+  (excluded/0012). Mozilla removed the run-time linkers (bug not identified).
+Security: Yes. Video decoding handles attacker-supplied data; decoding
+  itself is done by Apple's frameworks, and this code passes them buffers.
+Test: on 10.10 an H.264 video (YouTube) plays with hardware decoding
+  (about:support, Media: hardware decoding listed); a WebRTC call encodes.
+---
+ dom/media/platforms/apple/AppleCMFunctions.h     |  12 ++
+ dom/media/platforms/apple/AppleCMLinker.cpp      |  81 ++++++++
+ dom/media/platforms/apple/AppleCMLinker.h        |  43 +++++
+ dom/media/platforms/apple/AppleCVLinker.cpp      | 118 ++++++++++++
+ dom/media/platforms/apple/AppleCVLinker.h        |  51 +++++
+ dom/media/platforms/apple/AppleDecoderModule.cpp |  39 +++-
+ dom/media/platforms/apple/AppleDecoderModule.h   |   6 +-
+ dom/media/platforms/apple/AppleEncoderModule.cpp |   5 +
+ dom/media/platforms/apple/AppleVTDecoder.cpp     |  27 ++-
+ dom/media/platforms/apple/AppleVTEncoder.cpp     | 203 ++++++++++----------
+ dom/media/platforms/apple/AppleVTFunctions.h     |  18 ++
+ dom/media/platforms/apple/AppleVTLinker.cpp      | 199 +++++++++++++++++++
+ dom/media/platforms/apple/AppleVTLinker.h        |  74 +++++++
+ dom/media/platforms/moz.build                    |   7 +-
+ 14 files changed, 764 insertions(+), 119 deletions(-)
+
+diff --git a/dom/media/platforms/apple/AppleCMFunctions.h b/dom/media/platforms/apple/AppleCMFunctions.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f81ce09723634308831acff18376d1b1f19f4aa9
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleCMFunctions.h
+@@ -0,0 +1,12 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++// Construct references to each of the CoreMedia symbols we use.
++
++LINK_FUNC(CMVideoFormatDescriptionCreate)
++LINK_FUNC(CMBlockBufferCreateWithMemoryBlock)
++LINK_FUNC(CMSampleBufferCreate)
++LINK_FUNC(CMTimeMake)
+diff --git a/dom/media/platforms/apple/AppleCMLinker.cpp b/dom/media/platforms/apple/AppleCMLinker.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd1c069f5aa57e6de8ad3406fabee0ee7f5c4fcd
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleCMLinker.cpp
+@@ -0,0 +1,81 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include <dlfcn.h>
++
++#include "AppleCMLinker.h"
++#include "MainThreadUtils.h"
++#include "PlatformDecoderModule.h"
++#include "nsDebug.h"
++
++#define LOG(...) MOZ_LOG(sPDMLog, mozilla::LogLevel::Debug, (__VA_ARGS__))
++
++namespace mozilla {
++
++AppleCMLinker::LinkStatus
++AppleCMLinker::sLinkStatus = LinkStatus_INIT;
++
++void* AppleCMLinker::sLink = nullptr;
++nsrefcnt AppleCMLinker::sRefCount = 0;
++
++#define LINK_FUNC(func) typeof(func) func;
++#include "AppleCMFunctions.h"
++#undef LINK_FUNC
++
++/* static */ bool
++AppleCMLinker::Link()
++{
++  // Bump our reference count every time we're called.
++  // Add a lock or change the thread assertion if
++  // you need to call this off the main thread.
++  MOZ_ASSERT(NS_IsMainThread());
++  ++sRefCount;
++
++  if (sLinkStatus) {
++    return sLinkStatus == LinkStatus_SUCCEEDED;
++  }
++
++  const char* dlname =
++    "/System/Library/Frameworks/CoreMedia.framework/CoreMedia";
++  if (!(sLink = dlopen(dlname, RTLD_NOW | RTLD_LOCAL))) {
++    NS_WARNING("Couldn't load CoreMedia framework");
++    goto fail;
++  }
++
++#define LINK_FUNC(func)                                        \
++  func = (typeof(func))dlsym(sLink, #func);                    \
++  if (!func) {                                                 \
++    NS_WARNING("Couldn't load CoreMedia function " #func ); \
++    goto fail;                                                 \
++  }
++#include "AppleCMFunctions.h"
++#undef LINK_FUNC
++
++  LOG("Loaded CoreMedia framework.");
++  sLinkStatus = LinkStatus_SUCCEEDED;
++  return true;
++
++fail:
++  Unlink();
++
++  sLinkStatus = LinkStatus_FAILED;
++  return false;
++}
++
++/* static */ void
++AppleCMLinker::Unlink()
++{
++  MOZ_ASSERT(NS_IsMainThread());
++  MOZ_ASSERT(sRefCount > 0, "Unbalanced Unlink()");
++  --sRefCount;
++  if (sLink && sRefCount < 1) {
++    LOG("Unlinking CoreMedia framework.");
++    dlclose(sLink);
++    sLink = nullptr;
++  }
++}
++} // namespace mozilla
++#undef LOG
+diff --git a/dom/media/platforms/apple/AppleCMLinker.h b/dom/media/platforms/apple/AppleCMLinker.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9009d1c07295d0389c37b70d80c594235eea2460
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleCMLinker.h
+@@ -0,0 +1,43 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef AppleCMLinker_h
++#define AppleCMLinker_h
++
++extern "C" {
++#pragma GCC visibility push(default)
++#include <CoreMedia/CoreMedia.h>
++#pragma GCC visibility pop
++}
++
++#include "nscore.h"
++
++namespace mozilla {
++
++class AppleCMLinker
++{
++public:
++  static bool Link();
++  static void Unlink();
++
++private:
++  static void* sLink;
++  static nsrefcnt sRefCount;
++
++  static enum LinkStatus {
++    LinkStatus_INIT = 0,
++    LinkStatus_FAILED,
++    LinkStatus_SUCCEEDED
++  } sLinkStatus;
++};
++
++#define LINK_FUNC(func) extern typeof(func)* func;
++#include "AppleCMFunctions.h"
++#undef LINK_FUNC
++
++} // namespace mozilla
++
++#endif // AppleCMLinker_h
+diff --git a/dom/media/platforms/apple/AppleCVLinker.cpp b/dom/media/platforms/apple/AppleCVLinker.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e61dd02e752c279ffa16001dadf75bff7d97ad0a
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleCVLinker.cpp
+@@ -0,0 +1,118 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include <dlfcn.h>
++
++#include "AppleCVLinker.h"
++#include "MainThreadUtils.h"
++#include "PlatformDecoderModule.h"
++#include "nsDebug.h"
++
++#define LOG(...) MOZ_LOG(sPDMLog, mozilla::LogLevel::Debug, (__VA_ARGS__))
++namespace mozilla {
++
++
++CFStringRef AppleCVLinker::ColorPrimaries_P22 = nullptr;
++CFStringRef AppleCVLinker::ColorPrimaries_P3_D65 = nullptr;
++CFStringRef AppleCVLinker::ColorPrimaries_SMPTE_C = nullptr;
++CFStringRef AppleCVLinker::ColorPrimaries_ITU_R_709_2 = nullptr;
++CFStringRef AppleCVLinker::ColorPrimaries_ITU_R_2020 = nullptr;
++CFStringRef AppleCVLinker::YCbCrMatrix_ITU_R_601_4 = nullptr;
++CFStringRef AppleCVLinker::YCbCrMatrix_ITU_R_709_2 = nullptr;
++CFStringRef AppleCVLinker::YCbCrMatrix_ITU_R_2020 = nullptr;
++CFStringRef AppleCVLinker::TransferFunction_ITU_R_709_2 = nullptr;
++CFStringRef AppleCVLinker::TransferFunction_sRGB = nullptr;
++CFStringRef AppleCVLinker::TransferFunction_SMPTE_ST_2084_PQ = nullptr;
++CFStringRef AppleCVLinker::TransferFunction_ITU_R_2100_HLG = nullptr;
++
++AppleCVLinker::LinkStatus
++AppleCVLinker::sLinkStatus = LinkStatus_INIT;
++
++void* AppleCVLinker::sLink = nullptr;
++nsrefcnt AppleCVLinker::sRefCount = 0;
++
++/* static */ bool
++AppleCVLinker::Link()
++{
++  // Bump our reference count every time we're called.
++  // Add a lock or change the thread assertion if
++  // you need to call this off the main thread.
++  MOZ_ASSERT(NS_IsMainThread());
++  ++sRefCount;
++
++  if (sLinkStatus) {
++    return sLinkStatus == LinkStatus_SUCCEEDED;
++  }
++
++  const char* dlname =
++    "/System/Library/Frameworks/CoreVideo.framework/CoreVideo";
++  if (!(sLink = dlopen(dlname, RTLD_NOW | RTLD_LOCAL))) {
++    NS_WARNING("Couldn't load CoreVideo framework");
++    goto fail;
++  }
++
++  ColorPrimaries_P22 =
++    GetIOConst("kCVImageBufferColorPrimaries_P22");
++  ColorPrimaries_P3_D65 =
++    GetIOConst("kCVImageBufferColorPrimaries_P3_D65");
++  ColorPrimaries_SMPTE_C =
++    GetIOConst("kCVImageBufferColorPrimaries_SMPTE_C");
++  ColorPrimaries_ITU_R_709_2 =
++    GetIOConst("kCVImageBufferColorPrimaries_ITU_R_709_2");
++  ColorPrimaries_ITU_R_2020 =
++    GetIOConst("kCVImageBufferColorPrimaries_ITU_R_2020");
++  YCbCrMatrix_ITU_R_601_4 =
++    GetIOConst("kCVImageBufferYCbCrMatrix_ITU_R_601_4");
++  YCbCrMatrix_ITU_R_709_2 =
++    GetIOConst("kCVImageBufferYCbCrMatrix_ITU_R_709_2");
++  YCbCrMatrix_ITU_R_2020 =
++    GetIOConst("kCVImageBufferYCbCrMatrix_ITU_R_2020");
++  TransferFunction_ITU_R_709_2 =
++    GetIOConst("kCVImageBufferTransferFunction_ITU_R_709_2");
++  TransferFunction_sRGB =
++    GetIOConst("kCVImageBufferTransferFunction_sRGB");
++  TransferFunction_SMPTE_ST_2084_PQ =
++    GetIOConst("kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ");
++  TransferFunction_ITU_R_2100_HLG =
++    GetIOConst("kCVImageBufferTransferFunction_ITU_R_2100_HLG");
++
++  LOG("Loaded CoreVideo framework.");
++  sLinkStatus = LinkStatus_SUCCEEDED;
++  return true;
++
++fail:
++  Unlink();
++
++  sLinkStatus = LinkStatus_FAILED;
++  return false;
++}
++
++/* static */ void
++AppleCVLinker::Unlink()
++{
++  MOZ_ASSERT(NS_IsMainThread());
++  MOZ_ASSERT(sRefCount > 0, "Unbalanced Unlink()");
++  --sRefCount;
++  if (sLink && sRefCount < 1) {
++    LOG("Unlinking CoreVideo framework.");
++    dlclose(sLink);
++    sLink = nullptr;
++  }
++}
++
++  /* static */ CFStringRef
++AppleCVLinker::GetIOConst(const char* symbol)
++{
++  CFStringRef* address = (CFStringRef*)dlsym(sLink, symbol);
++  if (!address) {
++    return nullptr;
++  }
++
++  return *address;
++}
++
++} // namespace mozilla
++#undef LOG
+diff --git a/dom/media/platforms/apple/AppleCVLinker.h b/dom/media/platforms/apple/AppleCVLinker.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0424949854f1ba1815ee34c844ead67805183595
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleCVLinker.h
+@@ -0,0 +1,51 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef AppleCVLinker_h
++#define AppleCVLinker_h
++
++extern "C" {
++#pragma GCC visibility push(default)
++#include <CoreVideo/CoreVideo.h>
++#pragma GCC visibility pop
++}
++
++#include "nscore.h"
++
++namespace mozilla {
++
++class AppleCVLinker
++{
++public:
++  static bool Link();
++  static void Unlink();
++  static CFStringRef ColorPrimaries_P22;
++  static CFStringRef ColorPrimaries_P3_D65;
++  static CFStringRef ColorPrimaries_SMPTE_C;
++  static CFStringRef ColorPrimaries_ITU_R_709_2;
++  static CFStringRef ColorPrimaries_ITU_R_2020;
++  static CFStringRef YCbCrMatrix_ITU_R_601_4;
++  static CFStringRef YCbCrMatrix_ITU_R_709_2;
++  static CFStringRef YCbCrMatrix_ITU_R_2020;
++  static CFStringRef TransferFunction_ITU_R_709_2;
++  static CFStringRef TransferFunction_sRGB;
++  static CFStringRef TransferFunction_SMPTE_ST_2084_PQ;
++  static CFStringRef TransferFunction_ITU_R_2100_HLG;
++
++private:
++  static void* sLink;
++  static nsrefcnt sRefCount;
++
++  static enum LinkStatus {
++    LinkStatus_INIT = 0,
++    LinkStatus_FAILED,
++    LinkStatus_SUCCEEDED
++  } sLinkStatus;
++
++  static CFStringRef GetIOConst(const char* symbol);
++};
++} // namespace mozilla
++#endif // AppleCVLinker_h
+diff --git a/dom/media/platforms/apple/AppleDecoderModule.cpp b/dom/media/platforms/apple/AppleDecoderModule.cpp
+index 27c25b050d7e2c92e06d23d5c47bb125fd31da49..8e6577d705b7bb99d5111bdadf6116b49e8ee98b 100644
+--- a/dom/media/platforms/apple/AppleDecoderModule.cpp
++++ b/dom/media/platforms/apple/AppleDecoderModule.cpp
+@@ -10,11 +10,14 @@
+ #include "AppleATDecoder.h"
+ #include "AppleVTDecoder.h"
+ #include "H265.h"
++#include "AppleCMLinker.h"
++#include "AppleCVLinker.h"
++#include "AppleVTLinker.h"
++
+ #include "MP4Decoder.h"
+ #include "VPXDecoder.h"
+ #include "VideoUtils.h"
+ #include "mozilla/Logging.h"
+-#include "mozilla/ScopeExit.h"
+ #include "mozilla/StaticPrefs_media.h"
+ #include "mozilla/gfx/gfxVars.h"
+ 
+@@ -22,6 +25,8 @@ extern "C" {
+ // Only exists from MacOS 11
+ extern void VTRegisterSupplementalVideoDecoderIfAvailable(
+     CMVideoCodecType codecType) __attribute__((weak_import));
++extern Boolean VTIsHardwareDecodeSupported(CMVideoCodecType codecType)
++    __attribute__((weak_import));
+ }
+ 
+ namespace mozilla {
+@@ -31,6 +36,10 @@ using media::DecodeSupportSet;
+ using media::MCSInfo;
+ using media::MediaCodec;
+ 
++bool AppleDecoderModule::sIsCoreMediaAvailable = false;
++bool AppleDecoderModule::sIsCoreVideoAvailable = false;
++bool AppleDecoderModule::sIsVTAvailable = false;
++
+ static inline CMVideoCodecType GetCMVideoCodecType(const MediaCodec& aCodec) {
+   switch (aCodec) {
+     case MediaCodec::H264:
+@@ -45,13 +54,17 @@ static inline CMVideoCodecType GetCMVideoCodecType(const MediaCodec& aCodec) {
+       return static_cast<CMVideoCodecType>(0);
+   }
+ }
+-
+ /* static */
+ void AppleDecoderModule::Init() {
+   if (sInitialized) {
+     return;
+   }
+ 
++  //10.7.3 - > 10.7 need these (thanks jya)
++  sIsCoreMediaAvailable = AppleCMLinker::Link();
++  sIsCoreVideoAvailable = AppleCVLinker::Link();
++  sIsVTAvailable = AppleVTLinker::Link();
++
+   // Initialize all values to false first.
+   for (auto& support : sCanUseHWDecoder) {
+     support = false;
+@@ -86,11 +99,16 @@ already_AddRefed<MediaDataDecoder> AppleDecoderModule::CreateVideoDecoder(
+           .isEmpty()) {
+     return nullptr;
+   }
++
+   RefPtr<MediaDataDecoder> decoder;
+-  if (IsVideoSupported(aParams.VideoConfig(), aParams.mOptions)) {
+-    decoder = new AppleVTDecoder(aParams.VideoConfig(), aParams.mImageContainer,
+-                                 aParams.mOptions, aParams.mKnowsCompositor,
+-                                 aParams.mTrackingId);
++
++  if (sIsVTAvailable && sIsCoreMediaAvailable) {
++    if (IsVideoSupported(aParams.VideoConfig(), aParams.mOptions)) {
++      decoder = new AppleVTDecoder(aParams.VideoConfig(),
++                                   aParams.mImageContainer, aParams.mOptions,
++                                   aParams.mKnowsCompositor,
++                                   aParams.mTrackingId);
++    }
+   }
+   return decoder.forget();
+ }
+@@ -238,10 +256,17 @@ bool AppleDecoderModule::CanCreateHWDecoder(const MediaCodec& aCodec) {
+     return false;
+   }
+ 
+-  if (!VTIsHardwareDecodeSupported(GetCMVideoCodecType(aCodec))) {
++  if (!sIsVTAvailable || !sIsCoreMediaAvailable) {
+     return false;
+   }
+ 
++  if (__builtin_available(macOS 10.13, *)) {
++    if (!VTIsHardwareDecodeSupported ||
++        !VTIsHardwareDecodeSupported(GetCMVideoCodecType(aCodec))) {
++      return false;
++    }
++  }
++
+   // H264 hardware decoding has been supported since macOS 10.6 on most Intel
+   // GPUs (Sandy Bridge and later, 2011). If VTIsHardwareDecodeSupported is
+   // already true, there's no need for further verification.
+diff --git a/dom/media/platforms/apple/AppleDecoderModule.h b/dom/media/platforms/apple/AppleDecoderModule.h
+index 4ac4c4c745e9c41b5316c39b25f11619e4485815..cfe7e78024063dbc50ad0946937be64e0b907697 100644
+--- a/dom/media/platforms/apple/AppleDecoderModule.h
++++ b/dom/media/platforms/apple/AppleDecoderModule.h
+@@ -5,7 +5,6 @@
+ #ifndef mozilla_AppleDecoderModule_h
+ #define mozilla_AppleDecoderModule_h
+ 
+-#include "MediaCodecsSupport.h"
+ #include "PlatformDecoderModule.h"
+ 
+ namespace mozilla {
+@@ -38,9 +37,12 @@ class AppleDecoderModule : public PlatformDecoderModule {
+ 
+   static void Init();
+ 
++  static bool sIsCoreMediaAvailable;
++  static bool sIsCoreVideoAvailable;
++  static bool sIsVTAvailable;
++
+   static constexpr int kCMVideoCodecType_H264{'avc1'};
+   static constexpr int kCMVideoCodecType_VP9{'vp09'};
+-
+  private:
+   AppleDecoderModule() = default;
+   virtual ~AppleDecoderModule() = default;
+diff --git a/dom/media/platforms/apple/AppleEncoderModule.cpp b/dom/media/platforms/apple/AppleEncoderModule.cpp
+index a9395e80929d2bbdd439f9b284b9ef9303a81c5d..6938ba4a4a33e3935c1aa776cac1e376547848bc 100644
+--- a/dom/media/platforms/apple/AppleEncoderModule.cpp
++++ b/dom/media/platforms/apple/AppleEncoderModule.cpp
+@@ -10,6 +10,7 @@
+ 
+ using mozilla::media::EncodeSupport;
+ using mozilla::media::EncodeSupportSet;
++#include "AppleVTLinker.h"
+ 
+ namespace mozilla {
+ 
+@@ -45,6 +46,10 @@ EncodeSupportSet AppleEncoderModule::Supports(
+ 
+ already_AddRefed<MediaDataEncoder> AppleEncoderModule::CreateVideoEncoder(
+     const EncoderConfig& aConfig, const RefPtr<TaskQueue>& aTaskQueue) const {
++  if (!AppleVTLinker::Link()) {
++    NS_WARNING("Failed to link VideoToolbox framework for encoder");
++    return nullptr;
++  }
+   RefPtr<MediaDataEncoder> encoder(new AppleVTEncoder(aConfig, aTaskQueue));
+   return encoder.forget();
+ }
+diff --git a/dom/media/platforms/apple/AppleVTDecoder.cpp b/dom/media/platforms/apple/AppleVTDecoder.cpp
+index 0853719e360bcec36d23ffc70e6305da5e35318c..de5714424322ba5f562260fa75d22affa887fd1d 100644
+--- a/dom/media/platforms/apple/AppleVTDecoder.cpp
++++ b/dom/media/platforms/apple/AppleVTDecoder.cpp
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "AppleVTDecoder.h"
++#include "AppleVTLinker.h"
+ 
+ #include <CoreVideo/CVPixelBufferIOSurface.h>
+ #include <IOSurface/IOSurfaceRef.h>
+@@ -11,6 +12,7 @@
+ 
+ #include "AOMDecoder.h"
+ #include "AppleDecoderModule.h"
++#include "AppleUtils.h"
+ #include "CallbackThreadRegistry.h"
+ #include "H264.h"
+ #include "H265.h"
+@@ -206,8 +208,8 @@ void AppleVTDecoder::ProcessDecode(MediaRawData* aSample) {
+                                "AppleVTDecoder"_ns, aId, flag);
+   });
+ 
+-  AutoCFTypeRef<CMBlockBufferRef> block;
+-  AutoCFTypeRef<CMSampleBufferRef> sample;
++  AutoCFTypeRef<CMBlockBufferRef> block(nullptr);
++  AutoCFTypeRef<CMSampleBufferRef> sample(nullptr);
+   VTDecodeInfoFlags infoFlags;
+   OSStatus rv;
+ 
+@@ -245,8 +247,7 @@ void AppleVTDecoder::ProcessDecode(MediaRawData* aSample) {
+     return;
+   }
+ 
+-  VTDecodeFrameFlags decodeFlags =
+-      kVTDecodeFrame_EnableAsynchronousDecompression;
++  VTDecodeFrameFlags decodeFlags = kVTDecodeFrame_EnableAsynchronousDecompression;
+   rv = VTDecompressionSessionDecodeFrame(
+       mSession, sample, decodeFlags, CreateAppleFrameRef(aSample), &infoFlags);
+   if (infoFlags & kVTDecodeInfo_FrameDropped) {
+@@ -689,7 +690,7 @@ MediaResult AppleVTDecoder::InitializeSession() {
+   CFBooleanRef isUsingHW = nullptr;
+   rv = VTSessionCopyProperty(
+       mSession,
+-      kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
++      AppleVTLinker::skPropUsingHWAccel_Decode,
+       kCFAllocatorDefault, &isUsingHW);
+   if (rv == noErr) {
+     mIsHardwareAccelerated = isUsingHW == kCFBooleanTrue;
+@@ -748,8 +749,12 @@ CFDictionaryRef AppleVTDecoder::CreateDecoderExtensions() {
+ }
+ 
+ CFDictionaryRef AppleVTDecoder::CreateDecoderSpecification() {
++  if (!AppleVTLinker::skPropEnableHWAccel_Decode) {
++    return nullptr;
++  }
++
+   const void* specKeys[] = {
+-      kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder};
++      AppleVTLinker::skPropEnableHWAccel_Decode};
+   const void* specValues[1];
+   if (gfx::gfxVars::CanUseHardwareVideoDecoding()) {
+     specValues[0] = kCFBooleanTrue;
+@@ -784,12 +789,18 @@ CFDictionaryRef AppleVTDecoder::CreateOutputConfiguration() {
+   // Output format type:
+ 
+   bool is10Bit = (gfx::BitDepthForColorDepth(mColorDepth) == 10);
+-  SInt32 PixelFormatTypeValue =
+-      mColorRange == gfx::ColorRange::FULL
++  SInt32 PixelFormatTypeValue;
++  if(__builtin_available(macOS 10.8, *)) {
++    PixelFormatTypeValue = mColorRange == gfx::ColorRange::FULL
+           ? (is10Bit ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                      : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+           : (is10Bit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                      : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
++  } else {
++    PixelFormatTypeValue = mColorRange == gfx::ColorRange::FULL
++      ? kCVPixelFormatType_422YpCbCr8FullRange :
++       kCVPixelFormatType_422YpCbCr8_yuvs;
++  }
+   AutoCFTypeRef<CFNumberRef> PixelFormatTypeNumber(CFNumberCreate(
+       kCFAllocatorDefault, kCFNumberSInt32Type, &PixelFormatTypeValue));
+   // Construct IOSurface Properties
+diff --git a/dom/media/platforms/apple/AppleVTEncoder.cpp b/dom/media/platforms/apple/AppleVTEncoder.cpp
+index 572c843859a819a7f6fdb0ce2dd1b23ae43a1843..0437a756226c6c608df6121bc393051dacb6a377 100644
+--- a/dom/media/platforms/apple/AppleVTEncoder.cpp
++++ b/dom/media/platforms/apple/AppleVTEncoder.cpp
+@@ -2,7 +2,9 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+-#include "AppleVTEncoder.h"
++
++#include "AppleCVLinker.h"
++#include "AppleVTLinker.h"
+ 
+ #include <CoreFoundation/CFArray.h>
+ #include <CoreFoundation/CFByteOrder.h>
+@@ -35,12 +37,12 @@ extern LazyLogModule sPEMLog;
+ static CFDictionaryRef BuildEncoderSpec(const bool aHardwareNotAllowed,
+                                         const bool aLowLatencyRateControl) {
+   if (__builtin_available(macos 11.3, *)) {
+-    if (aLowLatencyRateControl) {
++    if (aLowLatencyRateControl && AppleVTLinker::skPropRequireHWAccel_Encode &&
++        AppleVTLinker::skPropUsingLowLat_Encode) {
+       // If doing low-latency rate control, the hardware encoder
+       // is required.
+-      const void* keys[] = {
+-          kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+-          kVTVideoEncoderSpecification_EnableLowLatencyRateControl};
++      const void* keys[] = {AppleVTLinker::skPropRequireHWAccel_Encode,
++                            AppleVTLinker::skPropUsingLowLat_Encode};
+       const void* values[] = {kCFBooleanTrue, kCFBooleanTrue};
+ 
+       static_assert(std::size(keys) == std::size(values),
+@@ -50,8 +52,14 @@ static CFDictionaryRef BuildEncoderSpec(const bool aHardwareNotAllowed,
+                                 &kCFTypeDictionaryValueCallBacks);
+     }
+   }
+-  const void* keys[] = {
+-      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder};
++  if (!AppleVTLinker::skPropEnableHWAccel_Encode) {
++    // Encoder specification keys only exist on 10.9+. An empty spec lets
++    // VideoToolbox choose; a NULL key would crash in CFHash().
++    return CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0,
++                              &kCFTypeDictionaryKeyCallBacks,
++                              &kCFTypeDictionaryValueCallBacks);
++  }
++  const void* keys[] = {AppleVTLinker::skPropEnableHWAccel_Encode};
+   const void* values[] = {aHardwareNotAllowed ? kCFBooleanFalse
+                                               : kCFBooleanTrue};
+ 
+@@ -73,7 +81,7 @@ bool AppleVTEncoder::SetAverageBitrate(uint32_t aBitsPerSec) {
+   MOZ_ASSERT(mSession);
+ 
+   SessionPropertyManager mgr(mSession);
+-  return mgr.Set(kVTCompressionPropertyKey_AverageBitRate,
++  return mgr.Set(AppleVTLinker::skPropAvgBitRate,
+                  int64_t(aBitsPerSec)) == noErr;
+ }
+ 
+@@ -82,7 +90,7 @@ bool AppleVTEncoder::SetConstantBitrate(uint32_t aBitsPerSec) {
+ 
+   if (__builtin_available(macos 13.0, *)) {
+     SessionPropertyManager mgr(mSession);
+-    OSStatus rv = mgr.Set(kVTCompressionPropertyKey_ConstantBitRate,
++    OSStatus rv = mgr.Set(AppleVTLinker::skPropConstBitRate,
+                           AssertedCast<int32_t>(aBitsPerSec));
+     if (rv == kVTPropertyNotSupportedErr) {
+       LOGE("Constant bitrate not supported.");
+@@ -104,7 +112,7 @@ bool AppleVTEncoder::SetFrameRate(int64_t aFPS) {
+   MOZ_ASSERT(mSession);
+ 
+   SessionPropertyManager mgr(mSession);
+-  return mgr.Set(kVTCompressionPropertyKey_ExpectedFrameRate, aFPS) == noErr;
++  return mgr.Set(AppleVTLinker::skPropExpFrameRate, aFPS) == noErr;
+ }
+ 
+ bool AppleVTEncoder::SetRealtime(bool aEnabled) {
+@@ -114,15 +122,14 @@ bool AppleVTEncoder::SetRealtime(bool aEnabled) {
+   // here.
+ 
+   SessionPropertyManager mgr(mSession);
+-  OSStatus status = mgr.Set(kVTCompressionPropertyKey_RealTime, aEnabled);
++  OSStatus status = mgr.Set(AppleVTLinker::skPropCompRealTime, aEnabled);
+   LOGD("{} real time, status: {}", aEnabled ? "Enable" : "Disable", status);
+   if (status != noErr) {
+     return false;
+   }
+ 
+   if (__builtin_available(macos 11.0, *)) {
+-    status = mgr.Set(
+-        kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, aEnabled);
++    status = mgr.Set(AppleVTLinker::skPropSpeedOverQuality, aEnabled);
+     LOGD("{} PrioritizeEncodingSpeedOverQuality, status: {}",
+          aEnabled ? "Enable" : "Disable", status);
+     if (status != noErr && status != kVTPropertyNotSupportedErr) {
+@@ -131,8 +138,7 @@ bool AppleVTEncoder::SetRealtime(bool aEnabled) {
+   }
+ 
+   int32_t maxFrameDelayCount = aEnabled ? 0 : kVTUnlimitedFrameDelayCount;
+-  status =
+-      mgr.Set(kVTCompressionPropertyKey_MaxFrameDelayCount, maxFrameDelayCount);
++  status = mgr.Set(AppleVTLinker::skPropMaxFrameDelayCount, maxFrameDelayCount);
+   LOGD("Set max frame delay count to {}, status: {}", maxFrameDelayCount,
+        status);
+   if (status != noErr && status != kVTPropertyNotSupportedErr) {
+@@ -148,13 +154,13 @@ bool AppleVTEncoder::SetProfileLevel(H264_PROFILE aValue) {
+   CFStringRef profileLevel = nullptr;
+   switch (aValue) {
+     case H264_PROFILE::H264_PROFILE_BASE:
+-      profileLevel = kVTProfileLevel_H264_Baseline_AutoLevel;
++      profileLevel = AppleVTLinker::skPropH264_Baseline;
+       break;
+     case H264_PROFILE::H264_PROFILE_MAIN:
+-      profileLevel = kVTProfileLevel_H264_Main_AutoLevel;
++      profileLevel = AppleVTLinker::skPropH264_Main;
+       break;
+     case H264_PROFILE::H264_PROFILE_HIGH:
+-      profileLevel = kVTProfileLevel_H264_High_AutoLevel;
++      profileLevel = AppleVTLinker::skPropH264_High;
+       break;
+     default:
+       LOGE("Profile {} not handled", static_cast<int>(aValue));
+@@ -165,7 +171,8 @@ bool AppleVTEncoder::SetProfileLevel(H264_PROFILE aValue) {
+   }
+ 
+   SessionPropertyManager mgr(mSession);
+-  return mgr.Set(kVTCompressionPropertyKey_ProfileLevel, profileLevel) == noErr;
++
++  return mgr.Set(AppleVTLinker::skPropCompProfileLevel, profileLevel) == noErr;
+ }
+ 
+ static Maybe<CFStringRef> MapColorPrimaries(
+@@ -174,15 +181,15 @@ static Maybe<CFStringRef> MapColorPrimaries(
+     case gfx::ColorSpace2::Display:
+       return Nothing();
+     case gfx::ColorSpace2::SRGB:
+-      return Some(kCVImageBufferColorPrimaries_P22);
++      return Some(AppleCVLinker::ColorPrimaries_P22);
+     case gfx::ColorSpace2::DISPLAY_P3:
+-      return Some(kCVImageBufferColorPrimaries_P3_D65);
++      return Some(AppleCVLinker::ColorPrimaries_P3_D65);
+     case gfx::ColorSpace2::BT601_525:
+-      return Some(kCVImageBufferColorPrimaries_SMPTE_C);
++      return Some(AppleCVLinker::ColorPrimaries_SMPTE_C);
+     case gfx::ColorSpace2::BT709:
+-      return Some(kCVImageBufferColorPrimaries_ITU_R_709_2);
++      return Some(AppleCVLinker::ColorPrimaries_ITU_R_709_2);
+     case gfx::ColorSpace2::BT2020:
+-      return Some(kCVImageBufferColorPrimaries_ITU_R_2020);
++      return Some(AppleCVLinker::ColorPrimaries_ITU_R_2020);
+   }
+ 
+   MOZ_ASSERT_UNREACHABLE("Unsupported color primaries");
+@@ -192,11 +199,11 @@ static Maybe<CFStringRef> MapColorPrimaries(
+ static Maybe<CFStringRef> MapYCbCrMatrix(const gfx::YUVColorSpace& aMatrix) {
+   switch (aMatrix) {
+     case gfx::YUVColorSpace::BT601:
+-      return Some(kCVImageBufferYCbCrMatrix_ITU_R_601_4);
++      return Some(AppleCVLinker::YCbCrMatrix_ITU_R_601_4);
+     case gfx::YUVColorSpace::BT709:
+-      return Some(kCVImageBufferYCbCrMatrix_ITU_R_709_2);
++      return Some(AppleCVLinker::YCbCrMatrix_ITU_R_709_2);
+     case gfx::YUVColorSpace::BT2020:
+-      return Some(kCVImageBufferYCbCrMatrix_ITU_R_2020);
++      return Some(AppleCVLinker::YCbCrMatrix_ITU_R_2020);
+     case gfx::YUVColorSpace::Identity:
+       return Nothing();
+   }
+@@ -209,13 +216,13 @@ static Maybe<CFStringRef> MapTransferFunction(
+     const gfx::TransferFunction& aTransferFunction) {
+   switch (aTransferFunction) {
+     case gfx::TransferFunction::BT709:
+-      return Some(kCVImageBufferTransferFunction_ITU_R_709_2);
++      return Some(AppleCVLinker::TransferFunction_ITU_R_709_2);
+     case gfx::TransferFunction::SRGB:
+-      return Some(kCVImageBufferTransferFunction_sRGB);
++      return Some(AppleCVLinker::TransferFunction_sRGB);
+     case gfx::TransferFunction::PQ:
+-      return Some(kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ);
++      return Some(AppleCVLinker::TransferFunction_SMPTE_ST_2084_PQ);
+     case gfx::TransferFunction::HLG:
+-      return Some(kCVImageBufferTransferFunction_ITU_R_2100_HLG);
++      return Some(AppleCVLinker::TransferFunction_ITU_R_2100_HLG);
+     case gfx::TransferFunction::LINEAR:
+       return Some(kCVImageBufferTransferFunction_Linear);
+   }
+@@ -236,20 +243,16 @@ static Result<EncoderColorSpace, MediaResult> MapColorSpace(
+   if (aColorSpace.mPrimaries) {
+     Maybe<CFStringRef> p = MapColorPrimaries(aColorSpace.mPrimaries.ref());
+     if (p.isNothing()) {
+-      return Err(MediaResult(
+-          NS_ERROR_DOM_MEDIA_NOT_SUPPORTED_ERR,
+-          RESULT_DETAIL("Unsupported color primaries: %u",
+-                        static_cast<uint8_t>(aColorSpace.mPrimaries.ref()))));
++      return Err(MediaResult(NS_ERROR_DOM_MEDIA_NOT_SUPPORTED_ERR,
++                             "Unsupported color primaries"));
+     }
+     colorSpace.mColorPrimaries = p.value();
+   }
+   if (aColorSpace.mMatrix) {
+     Maybe<CFStringRef> m = MapYCbCrMatrix(aColorSpace.mMatrix.ref());
+     if (m.isNothing()) {
+-      return Err(MediaResult(
+-          NS_ERROR_DOM_MEDIA_NOT_SUPPORTED_ERR,
+-          RESULT_DETAIL("Unsupported YCbCr matrix: %u",
+-                        static_cast<uint8_t>(aColorSpace.mMatrix.ref()))));
++      return Err(MediaResult(NS_ERROR_DOM_MEDIA_NOT_SUPPORTED_ERR,
++                             "Unsupported YCbCr matrix"));
+     }
+     colorSpace.mYCbCrMatrix = m.value();
+   }
+@@ -257,11 +260,8 @@ static Result<EncoderColorSpace, MediaResult> MapColorSpace(
+     Maybe<CFStringRef> f =
+         MapTransferFunction(aColorSpace.mTransferFunction.ref());
+     if (f.isNothing()) {
+-      return Err(MediaResult(
+-          NS_ERROR_DOM_MEDIA_NOT_SUPPORTED_ERR,
+-          RESULT_DETAIL(
+-              "Unsupported transfer function: %u",
+-              static_cast<uint8_t>(aColorSpace.mTransferFunction.ref()))));
++      return Err(MediaResult(NS_ERROR_DOM_MEDIA_NOT_SUPPORTED_ERR,
++                             "Unsupported transfer function"));
+     }
+     colorSpace.mTransferFunction = f.value();
+   }
+@@ -270,9 +270,9 @@ static Result<EncoderColorSpace, MediaResult> MapColorSpace(
+ 
+ bool AppleVTEncoder::IsSettingColorSpaceSupported() const {
+   SessionPropertyManager mgr(mSession);
+-  return mgr.IsSupported(kVTCompressionPropertyKey_ColorPrimaries) &&
+-         mgr.IsSupported(kVTCompressionPropertyKey_YCbCrMatrix) &&
+-         mgr.IsSupported(kVTCompressionPropertyKey_TransferFunction);
++  return mgr.IsSupported(AppleVTLinker::skPropCompColorPrimaries) &&
++         mgr.IsSupported(AppleVTLinker::skPropCompYCbCrMatrix) &&
++         mgr.IsSupported(AppleVTLinker::skPropCompTransferFunction);
+ }
+ 
+ MediaResult AppleVTEncoder::SetColorSpace(
+@@ -299,32 +299,29 @@ MediaResult AppleVTEncoder::SetColorSpace(
+   AutoTArray<const char*, 3> properties;
+ 
+   if (colorSpace.mColorPrimaries) {
+-    OSStatus status = mgr.Set(kVTCompressionPropertyKey_ColorPrimaries,
++    OSStatus status = mgr.Set(AppleVTLinker::skPropCompColorPrimaries,
+                               colorSpace.mColorPrimaries);
+     if (status != noErr) {
+-      return MediaResult(
+-          NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-          RESULT_DETAIL("Failed to set color primaries. Error: %d", status));
++      return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                         "Failed to set color primaries");
+     }
+     properties.AppendElement("ColorPrimaries");
+   }
+   if (colorSpace.mYCbCrMatrix) {
+     OSStatus status =
+-        mgr.Set(kVTCompressionPropertyKey_YCbCrMatrix, colorSpace.mYCbCrMatrix);
++        mgr.Set(AppleVTLinker::skPropCompYCbCrMatrix, colorSpace.mYCbCrMatrix);
+     if (status != noErr) {
+-      return MediaResult(
+-          NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-          RESULT_DETAIL("Failed to set YCbCr matrix. Error: %d", status));
++      return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                         "Failed to set YCbCr matrix");
+     }
+     properties.AppendElement("YCbCrMatrix");
+   }
+   if (colorSpace.mTransferFunction) {
+-    OSStatus status = mgr.Set(kVTCompressionPropertyKey_TransferFunction,
++    OSStatus status = mgr.Set(AppleVTLinker::skPropCompTransferFunction,
+                               colorSpace.mTransferFunction);
+     if (status != noErr) {
+-      return MediaResult(
+-          NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-          RESULT_DETAIL("Failed to set transfer function. Error: %d", status));
++      return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                         "Failed to set transfer function");
+     }
+     properties.AppendElement("TransferFunction");
+   }
+@@ -386,7 +383,7 @@ static Result<OSType, MediaResult> MapPixelFormat(
+   }
+ 
+   return Err(MediaResult(NS_ERROR_NOT_IMPLEMENTED,
+-                         RESULT_DETAIL("format %s is not supported",
++                         nsPrintfCString("format %s is not supported",
+                                        dom::GetEnumString(aFormat).get())));
+ }
+ 
+@@ -490,15 +487,13 @@ MediaResult AppleVTEncoder::InitSession() {
+   auto errorExit = MakeScopeExit([&] { InvalidateSessionIfNeeded(); });
+ 
+   if (mConfig.mSize.width == 0 || mConfig.mSize.height == 0) {
+-    return MediaResult(
+-        NS_ERROR_ILLEGAL_VALUE,
+-        RESULT_DETAIL("Neither width (%d) nor height (%d) can be zero",
+-                      mConfig.mSize.width, mConfig.mSize.height));
++    return MediaResult(NS_ERROR_ILLEGAL_VALUE,
++                       "width or height 0 in encoder init");
+   }
+ 
+   if (mConfig.mScalabilityMode != ScalabilityMode::None && !OSSupportsSVC()) {
+     return MediaResult(NS_ERROR_DOM_MEDIA_NOT_SUPPORTED_ERR,
+-                       "SVC only supported on macOS 11.3 and more recent"_ns);
++                       "SVC only supported on macOS 11.3 and more recent");
+   }
+ 
+   bool lowLatencyRateControl =
+@@ -509,7 +504,17 @@ MediaResult AppleVTEncoder::InitSession() {
+        mHardwareNotAllowed ? "no" : "yes");
+   AutoCFTypeRef<CFDictionaryRef> spec(
+       BuildEncoderSpec(mHardwareNotAllowed, lowLatencyRateControl));
+-
++  // In case spec == nullptr (building encoder specification failed), 
++  // stop attempting to init an AppleVTEncoder session, which prevent
++  // calls to VTCompressionSessionCreate that leads to CFHash() being called with NULL.
++  // Note that this is only enough to prevent Whatsapp from crashing, 
++  // yet to restore its video call function.
++  // Further research for restoring video call function is required 
++  // and need to be resolved in an independent issue thread.
++  if (!spec) {
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                      "failed to build VideoToolbox encoder spec");
++  }
+   // Bug 1955153: Set sourceImageBufferAttributes using the pixel
+   // format derived from mConfig.mFormat.
+   OSStatus status = VTCompressionSessionCreate(
+@@ -518,23 +523,20 @@ MediaResult AppleVTEncoder::InitSession() {
+       kCFAllocatorDefault, &FrameCallback, this /* outputCallbackRefCon */,
+       mSession.Receive());
+   if (status != noErr) {
+-    return MediaResult(
+-        NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-        RESULT_DETAIL("fail to create encoder session. Error: %d", status));
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       "fail to create encoder session");
+   }
+ 
+   SessionPropertyManager mgr(mSession);
+ 
+-  status = mgr.Set(kVTCompressionPropertyKey_AllowFrameReordering, false);
+-  if (status != noErr) {
+-    return MediaResult(
+-        NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-        RESULT_DETAIL("Couldn't disable bframes. Error: %d", status));
++  if (mgr.Set(AppleVTLinker::skPropAllowFrameReordering, false) != noErr) {
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       "Couldn't disable bframes");
+   }
+ 
+   if (mConfig.mUsage == Usage::Realtime && !SetRealtime(true)) {
+     return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-                       "fail to configure real-time"_ns);
++                       "fail to configure real-time");
+   }
+ 
+   if (mConfig.mBitrate) {
+@@ -546,10 +548,11 @@ MediaResult AppleVTEncoder::InitSession() {
+           "to VBR");
+       mConfig.mBitrateMode = BitrateMode::Variable;
+     }
+-    bool rv = SetBitrateAndMode(mConfig.mBitrateMode, mConfig.mBitrate);
++    bool rv =
++        SetBitrateAndMode(mConfig.mBitrateMode, mConfig.mBitrate);
+     if (!rv) {
+       return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-                         "fail to configurate bitrate"_ns);
++                         "fail to configurate bitrate");
+     }
+   }
+ 
+@@ -570,7 +573,7 @@ MediaResult AppleVTEncoder::InitSession() {
+           MOZ_ASSERT_UNREACHABLE("Unhandled value");
+       }
+ 
+-      status = mgr.Set(kVTCompressionPropertyKey_BaseLayerFrameRateFraction,
++      status = mgr.Set(AppleVTLinker::skPropBaseLayerFRFraction,
+                        baseLayerFPSRatio);
+       if (status != noErr) {
+         return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+@@ -580,7 +583,7 @@ MediaResult AppleVTEncoder::InitSession() {
+       }
+     } else {
+       return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-                         "macOS version too old to enable SVC"_ns);
++                         "macOS version too old to enable SVC");
+     }
+   }
+ 
+@@ -589,20 +592,19 @@ MediaResult AppleVTEncoder::InitSession() {
+           ? std::numeric_limits<int64_t>::max()
+           : AssertedCast<int64_t>(mConfig.mKeyframeInterval);
+ 
+-  status = mgr.Set(kVTCompressionPropertyKey_MaxKeyFrameInterval, interval);
+-  if (status != noErr) {
++  if (mgr.Set(AppleVTLinker::skPropMaxKeyFrameInterval, interval) !=
++      noErr) {
+     return MediaResult(
+         NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-        RESULT_DETAIL("fail to configurate keyframe interval: %" PRId64
+-                      ". Error: %d",
+-                      interval, status));
++        nsPrintfCString("fail to configurate keyframe interval:%" PRId64,
++                        interval));
+   }
+ 
+   if (mConfig.mCodecSpecific.is<H264Specific>()) {
+     const H264Specific& specific = mConfig.mCodecSpecific.as<H264Specific>();
+     if (!SetProfileLevel(specific.mProfile)) {
+       return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-                         RESULT_DETAIL("fail to configurate profile level:%d",
++                         nsPrintfCString("fail to configurate profile level:%d",
+                                        int(specific.mProfile)));
+     }
+   }
+@@ -619,9 +621,10 @@ MediaResult AppleVTEncoder::InitSession() {
+     return colorSpaceResult;
+   }
+ 
++
+   bool isUsingHW = false;
+   status =
+-      mgr.Copy(kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
++      mgr.Copy(AppleVTLinker::skPropUsingHWAccel_Encode,
+                isUsingHW);
+   mIsHardwareAccelerated = status == noErr && isUsingHW;
+   LOGD("Using hw acceleration: {}", mIsHardwareAccelerated ? "yes" : "no");
+@@ -906,12 +909,10 @@ void AppleVTEncoder::ProcessOutput(RefPtr<MediaRawData>&& aOutput,
+   if (aResult != EncodeResult::Success) {
+     switch (aResult) {
+       case EncodeResult::EncodeError:
+-        mError =
+-            MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "Failed to encode"_ns);
++        mError = MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "Failed to encode");
+         break;
+       case EncodeResult::EmptyBuffer:
+-        mError =
+-            MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "Buffer is empty"_ns);
++        mError = MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "Buffer is empty");
+         break;
+       case EncodeResult::FrameDropped:
+         if (mConfig.mUsage == Usage::Realtime) {
+@@ -921,7 +922,7 @@ void AppleVTEncoder::ProcessOutput(RefPtr<MediaRawData>&& aOutput,
+           // Some usages like transcoding should not drop a frame.
+           LOGE("Frame is dropped");
+           mError =
+-              MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "Frame is dropped"_ns);
++              MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "Frame is dropped");
+         }
+         break;
+       default:
+@@ -935,8 +936,7 @@ void AppleVTEncoder::ProcessOutput(RefPtr<MediaRawData>&& aOutput,
+   LOGV("Got {} bytes of output", !aOutput.get() ? 0 : aOutput->Size());
+ 
+   if (!aOutput) {
+-    mError =
+-        MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "No converted output"_ns);
++    mError = MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "No converted output");
+     MaybeResolveOrRejectEncodePromise();
+     return;
+   }
+@@ -1003,15 +1003,14 @@ void AppleVTEncoder::ProcessEncode(const RefPtr<const VideoData>& aSample) {
+       CreateCVPixelBuffer(aSample->mImage));
+   if (!buffer) {
+     LOGE("Failed to allocate buffer");
+-    mError =
+-        MediaResult(NS_ERROR_OUT_OF_MEMORY, "failed to allocate buffer"_ns);
++    mError = MediaResult(NS_ERROR_OUT_OF_MEMORY, "failed to allocate buffer");
+     MaybeResolveOrRejectEncodePromise();
+     return;
+   }
+ 
+   CFDictionaryRef frameProps = nullptr;
+   if (aSample->mKeyframe) {
+-    CFTypeRef keys[] = {kVTEncodeFrameOptionKey_ForceKeyFrame};
++    CFTypeRef keys[] = {AppleVTLinker::skPropCompKeyForceFrame};
+     CFTypeRef values[] = {kCFBooleanTrue};
+     MOZ_ASSERT(std::size(keys) == std::size(values));
+     frameProps = CFDictionaryCreate(
+@@ -1028,7 +1027,7 @@ void AppleVTEncoder::ProcessEncode(const RefPtr<const VideoData>& aSample) {
+   if (status != noErr) {
+     LOGE("VTCompressionSessionEncodeFrame error: {}", status);
+     mError = MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-                         "VTCompressionSessionEncodeFrame error"_ns);
++                         "VTCompressionSessionEncodeFrame error");
+     MaybeResolveOrRejectEncodePromise();
+     return;
+   }
+@@ -1066,7 +1065,8 @@ AppleVTEncoder::ProcessReconfigure(
+         [&](const DisplayDimensionsChange& aChange) -> bool { return false; },
+         [&](const BitrateModeChange& aChange) -> bool {
+           mConfig.mBitrateMode = aChange.get();
+-          return SetBitrateAndMode(mConfig.mBitrateMode, mConfig.mBitrate);
++          return SetBitrateAndMode(mConfig.mBitrateMode,
++                                   mConfig.mBitrate);
+         },
+         [&](const BitrateChange& aChange) -> bool {
+           mConfig.mBitrate = aChange.get().refOr(0);
+@@ -1145,6 +1145,7 @@ CVPixelBufferRef AppleVTEncoder::CreateCVPixelBuffer(Image* aSource) {
+   auto pfr = MapPixelFormat(sf.mPixelFormat, sf.mColorSpace.mRange
+                                                  ? sf.mColorSpace.mRange.value()
+                                                  : defaultColorRange);
++
+   if (pfr.isErr()) {
+     MediaResult err = pfr.unwrapErr();
+     LOGE("{}", err.Description().get());
+@@ -1306,8 +1307,7 @@ RefPtr<ShutdownPromise> AppleVTEncoder::ProcessShutdown() {
+   AssertOnTaskQueue();
+   InvalidateSessionIfNeeded();
+ 
+-  mIsHardwareAccelerated = false;
+-  mError = MediaResult(NS_ERROR_DOM_MEDIA_CANCELED, "Canceled in shutdown"_ns);
++  mError = MediaResult(NS_ERROR_DOM_MEDIA_CANCELED, "Canceled in shutdown");
+   MaybeResolveOrRejectEncodePromise();
+   mError = NS_OK;
+ 
+@@ -1318,7 +1318,8 @@ RefPtr<GenericPromise> AppleVTEncoder::SetBitrate(uint32_t aBitsPerSec) {
+   RefPtr<AppleVTEncoder> self = this;
+   return InvokeAsync(mTaskQueue, __func__, [self, aBitsPerSec]() {
+     MOZ_ASSERT(self->mSession);
+-    bool rv = self->SetBitrateAndMode(self->mConfig.mBitrateMode, aBitsPerSec);
++    bool rv = self->SetBitrateAndMode(self->mConfig.mBitrateMode,
++                                aBitsPerSec);
+     return rv ? GenericPromise::CreateAndResolve(true, __func__)
+               : GenericPromise::CreateAndReject(
+                     NS_ERROR_DOM_MEDIA_NOT_SUPPORTED_ERR, __func__);
+diff --git a/dom/media/platforms/apple/AppleVTFunctions.h b/dom/media/platforms/apple/AppleVTFunctions.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ccc983334850920a602a6284a48d6fc528aedd88
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleVTFunctions.h
+@@ -0,0 +1,18 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++// Construct references to each of the VideoToolbox symbols we use.
++LINK_FUNC(VTDecompressionSessionCreate)
++LINK_FUNC(VTDecompressionSessionDecodeFrame)
++LINK_FUNC(VTDecompressionSessionInvalidate)
++LINK_FUNC(VTDecompressionSessionWaitForAsynchronousFrames)
++LINK_FUNC(VTSessionCopyProperty)
++LINK_FUNC(VTSessionCopySupportedPropertyDictionary)
++LINK_FUNC(VTSessionSetProperty)
++LINK_FUNC(VTCompressionSessionEncodeFrame)
++LINK_FUNC(VTCompressionSessionCreate)
++LINK_FUNC(VTCompressionSessionInvalidate)
++LINK_FUNC(VTCompressionSessionCompleteFrames)
+diff --git a/dom/media/platforms/apple/AppleVTLinker.cpp b/dom/media/platforms/apple/AppleVTLinker.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ba0c88f30ed37e261a1b4e53baa1dd4d9909f38
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleVTLinker.cpp
+@@ -0,0 +1,199 @@
++/* -*- Mode: C++;tab-width: 2;indent-tabs-mode: nil;c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include <dlfcn.h>
++
++#include "AppleVTLinker.h"
++#include "PlatformDecoderModule.h"
++#include "mozilla/ArrayUtils.h"
++#include "nsDebug.h"
++
++#define LOG(...) MOZ_LOG(sPDMLog, mozilla::LogLevel::Debug, (__VA_ARGS__))
++
++namespace mozilla {
++
++AppleVTLinker::LinkStatus
++AppleVTLinker::sLinkStatus = LinkStatus_INIT;
++
++void* AppleVTLinker::sLink = nullptr;
++CFStringRef AppleVTLinker::skPropEnableHWAccel_Decode = nullptr;
++CFStringRef AppleVTLinker::skPropUsingHWAccel_Decode = nullptr;
++CFStringRef AppleVTLinker::skPropUsingAsyncComp_Decode = nullptr;
++
++CFStringRef AppleVTLinker::skPropRequireHWAccel_Encode = nullptr;
++CFStringRef AppleVTLinker::skPropUsingLowLat_Encode = nullptr;
++CFStringRef AppleVTLinker::skPropEnableHWAccel_Encode = nullptr;
++CFStringRef AppleVTLinker::skPropUsingHWAccel_Encode = nullptr;
++CFStringRef AppleVTLinker::skPropAvgBitRate = nullptr;
++CFStringRef AppleVTLinker::skPropConstBitRate = nullptr;
++CFStringRef AppleVTLinker::skPropH264_Baseline = nullptr;
++CFStringRef AppleVTLinker::skPropH264_Main = nullptr;
++CFStringRef AppleVTLinker::skPropH264_High = nullptr;
++CFStringRef AppleVTLinker::skPropAllowFrameReordering = nullptr;
++CFStringRef AppleVTLinker::skPropBaseLayerFRFraction = nullptr;
++CFStringRef AppleVTLinker::skPropMaxKeyFrameInterval = nullptr;
++CFStringRef AppleVTLinker::skPropSpeedOverQuality = nullptr;
++CFStringRef AppleVTLinker::skPropExpFrameRate = nullptr;
++CFStringRef AppleVTLinker::skPropMaxFrameDelayCount = nullptr;
++CFStringRef AppleVTLinker::skPropCompRealTime = nullptr;
++CFStringRef AppleVTLinker::skPropCompKeyForceFrame = nullptr;
++CFStringRef AppleVTLinker::skPropCompProfileLevel = nullptr;
++CFStringRef AppleVTLinker::skPropCompColorPrimaries = nullptr;
++CFStringRef AppleVTLinker::skPropCompYCbCrMatrix = nullptr;
++CFStringRef AppleVTLinker::skPropCompTransferFunction = nullptr;
++
++#define LINK_FUNC(func) typeof(func) func;
++#include "AppleVTFunctions.h"
++#undef LINK_FUNC
++
++/* static */ bool
++AppleVTLinker::Link()
++{
++  if (sLinkStatus) {
++    return sLinkStatus == LinkStatus_SUCCEEDED;
++  }
++
++  const char* dlnames[] =
++    { "/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox",
++      "/System/Library/PrivateFrameworks/VideoToolbox.framework/VideoToolbox" };
++  bool dlfound = false;
++  for (size_t i = 0;i < std::size(dlnames);i++) {
++    if ((sLink = dlopen(dlnames[i], RTLD_NOW | RTLD_LOCAL))) {
++      dlfound = true;
++      break;
++    }
++  }
++  if (!dlfound) {
++    NS_WARNING("Couldn't load VideoToolbox framework");
++    goto fail;
++  }
++
++#define LINK_FUNC(func)                                        \
++  func = (typeof(func))dlsym(sLink, #func);                    \
++  if (!func) {                                                 \
++    NS_WARNING("Couldn't load VideoToolbox function " #func ); \
++    goto fail;                                                 \
++  }
++#include "AppleVTFunctions.h"
++#undef LINK_FUNC
++
++  // Will only resolve in 10.9 and later.
++  skPropEnableHWAccel_Decode =
++    GetIOConst("kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder");
++  skPropUsingHWAccel_Decode =
++    GetIOConst("kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder");
++  skPropUsingAsyncComp_Decode =
++    GetIOConst("kVTDecodeFrame_EnableAsynchronousDecompression");
++
++  skPropRequireHWAccel_Encode =
++    GetIOConst("kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder");
++  skPropUsingLowLat_Encode =
++    GetIOConst("kVTVideoEncoderSpecification_EnableLowLatencyRateControl");
++  skPropEnableHWAccel_Encode =
++    GetIOConst("kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder");
++  skPropUsingHWAccel_Encode =
++    GetIOConst("kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder");
++
++  skPropAvgBitRate =
++    GetIOConst("kVTCompressionPropertyKey_AverageBitRate");
++  skPropConstBitRate =
++    GetIOConst("kVTCompressionPropertyKey_ConstantBitRate");
++
++  skPropH264_Baseline =
++    GetIOConst("kVTProfileLevel_H264_Baseline_AutoLevel");
++  skPropH264_Main =
++    GetIOConst("kVTProfileLevel_H264_Main_AutoLevel");
++  skPropH264_High =
++    GetIOConst("kVTProfileLevel_H264_High_AutoLevel");
++
++  skPropAllowFrameReordering =
++    GetIOConst("kVTCompressionPropertyKey_AllowFrameReordering");
++  skPropBaseLayerFRFraction =
++    GetIOConst("kVTCompressionPropertyKey_BaseLayerFrameRateFraction");
++  skPropMaxKeyFrameInterval =
++    GetIOConst("kVTCompressionPropertyKey_MaxKeyFrameInterval");
++  skPropSpeedOverQuality =
++    GetIOConst("kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality");
++
++  skPropExpFrameRate =
++    GetIOConst("kVTCompressionPropertyKey_ExpectedFrameRate");
++  skPropMaxFrameDelayCount =
++    GetIOConst("kVTCompressionPropertyKey_MaxFrameDelayCount");
++  skPropCompRealTime =
++    GetIOConst("kVTCompressionPropertyKey_RealTime");
++  skPropCompKeyForceFrame =
++    GetIOConst("kVTEncodeFrameOptionKey_ForceKeyFrame");
++
++  skPropCompColorPrimaries =
++    GetIOConst("kVTCompressionPropertyKey_ColorPrimaries");
++  skPropCompYCbCrMatrix =
++    GetIOConst("kVTCompressionPropertyKey_YCbCrMatrix");
++  skPropCompTransferFunction =
++    GetIOConst("kVTCompressionPropertyKey_TransferFunction");
++
++  skPropCompProfileLevel =
++    GetIOConst("kVTCompressionPropertyKey_ProfileLevel");
++
++  LOG("Loaded VideoToolbox framework.");
++  sLinkStatus = LinkStatus_SUCCEEDED;
++  return true;
++
++fail:
++  Unlink();
++
++  sLinkStatus = LinkStatus_FAILED;
++  return false;
++}
++
++/* static */ void
++AppleVTLinker::Unlink()
++{
++  if (sLink) {
++    LOG("Unlinking VideoToolbox framework.");
++#define LINK_FUNC(func)                                                   \
++    func = nullptr;
++#include "AppleVTFunctions.h"
++#undef LINK_FUNC
++    dlclose(sLink);
++    sLink = nullptr;
++    skPropEnableHWAccel_Decode = nullptr;
++    skPropUsingHWAccel_Decode = nullptr;
++    skPropUsingAsyncComp_Decode = nullptr;
++    skPropRequireHWAccel_Encode = nullptr;
++    skPropUsingLowLat_Encode = nullptr;
++    skPropEnableHWAccel_Encode = nullptr;
++    skPropUsingHWAccel_Encode = nullptr;
++    skPropAvgBitRate = nullptr;
++    skPropConstBitRate = nullptr;
++    skPropH264_Baseline = nullptr;
++    skPropH264_Main = nullptr;
++    skPropH264_High = nullptr;
++    skPropAllowFrameReordering = nullptr;
++    skPropBaseLayerFRFraction = nullptr;
++    skPropMaxKeyFrameInterval = nullptr;
++    skPropSpeedOverQuality = nullptr;
++    skPropExpFrameRate = nullptr;
++    skPropMaxFrameDelayCount = nullptr;
++    skPropCompRealTime = nullptr;
++    skPropCompKeyForceFrame = nullptr;
++    skPropCompProfileLevel = nullptr;
++    sLinkStatus = LinkStatus_INIT;
++  }
++}
++
++/* static */ CFStringRef
++AppleVTLinker::GetIOConst(const char* symbol)
++{
++  CFStringRef* address = (CFStringRef*)dlsym(sLink, symbol);
++  if (!address) {
++    return nullptr;
++  }
++
++  return *address;
++}
++
++} // namespace mozilla
++#undef LOG
+diff --git a/dom/media/platforms/apple/AppleVTLinker.h b/dom/media/platforms/apple/AppleVTLinker.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..22fa8235a035a51fe84077e1d8b8585214e08c93
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleVTLinker.h
+@@ -0,0 +1,74 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef AppleVTLinker_h
++#define AppleVTLinker_h
++
++extern "C" {
++#pragma GCC visibility push(default)
++#include <VideoToolbox/VideoToolbox.h>
++#pragma GCC visibility pop
++}
++
++#include "nscore.h"
++#include "AppleUtils.h"
++
++namespace mozilla {
++
++class AppleVTLinker
++{
++public:
++  static bool Link();
++  static void Unlink();
++  static CFStringRef skPropEnableHWAccel_Decode;
++  static CFStringRef skPropUsingHWAccel_Decode;
++  static CFStringRef skPropUsingAsyncComp_Decode;
++
++  static CFStringRef skPropEnableHWAccel_Encode;
++  static CFStringRef skPropUsingLowLat_Encode;
++  static CFStringRef skPropUsingHWAccel_Encode;
++  static CFStringRef skPropRequireHWAccel_Encode;
++  static CFStringRef skPropCompKeyForceFrame;
++
++  static CFStringRef skPropAvgBitRate;
++  static CFStringRef skPropConstBitRate;
++
++  static CFStringRef skPropH264_Baseline;
++  static CFStringRef skPropH264_Main;
++  static CFStringRef skPropH264_High;
++
++  static CFStringRef skPropAllowFrameReordering;
++  static CFStringRef skPropBaseLayerFRFraction;
++  static CFStringRef skPropMaxKeyFrameInterval;
++
++  static CFStringRef skPropMaxFrameDelayCount;
++  static CFStringRef skPropSpeedOverQuality;
++  static CFStringRef skPropExpFrameRate;
++  static CFStringRef skPropCompRealTime;
++  static CFStringRef skPropCompColorPrimaries;
++  static CFStringRef skPropCompYCbCrMatrix;
++  static CFStringRef skPropCompTransferFunction;
++
++  static CFStringRef skPropCompProfileLevel;
++private:
++  static void* sLink;
++
++  static enum LinkStatus {
++    LinkStatus_INIT = 0,
++    LinkStatus_FAILED,
++    LinkStatus_SUCCEEDED
++  } sLinkStatus;
++
++  static CFStringRef GetIOConst(const char* symbol);
++};
++
++#define LINK_FUNC(func) extern typeof(func)* func;
++#include "AppleVTFunctions.h"
++#undef LINK_FUNC
++
++} // namespace mozilla
++
++#endif // AppleVTLinker_h
+diff --git a/dom/media/platforms/moz.build b/dom/media/platforms/moz.build
+index 1bd4af56f2a2b3b1670b76bfe14204bbb9895268..f70b074fda133efd6c1424d16e1128e1b629469d 100644
+--- a/dom/media/platforms/moz.build
++++ b/dom/media/platforms/moz.build
+@@ -92,11 +92,14 @@ if CONFIG["MOZ_APPLEMEDIA"]:
+     ]
+     UNIFIED_SOURCES += [
+         "apple/AppleATDecoder.cpp",
++        "apple/AppleCMLinker.cpp",
++        "apple/AppleCVLinker.cpp",
+         "apple/AppleDecoderModule.cpp",
+         "apple/AppleEncoderModule.cpp",
+-        "apple/AppleUtils.cpp",
++        'apple/AppleUtils.cpp',
+         "apple/AppleVTDecoder.cpp",
+         "apple/AppleVTEncoder.cpp",
++        "apple/AppleVTLinker.cpp",
+     ]
+     LOCAL_INCLUDES += [
+         "/media/libyuv/libyuv/include",
+@@ -110,6 +113,8 @@ if CONFIG["MOZ_APPLEMEDIA"]:
+         # We want to lazily load _VTRegisterSupplementalVideoDecoderIfAvailable
+         # symbol as it's only available in macOS 11 and later.
+         "-Wl,-U,_VTRegisterSupplementalVideoDecoderIfAvailable",
++        # Same for VTIsHardwareDecodeSupported available from macOS 10.13.
++        "-Wl,-U,_VTIsHardwareDecodeSupported",
+     ]
+ 
+ include("/ipc/chromium/chromium-config.mozbuild")

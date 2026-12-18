@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] RLBox: Firefox's own read-write lock instead of
+ std::shared_mutex
+
+What: Defines RLBOX_USE_CUSTOM_SHARED_LOCK on macOS with mozilla::StaticRWLock.
+Why: libc++ marks std::shared_mutex as available from macOS 10.12 only.
+OS-Range: 10.9-10.11
+  Applies to every macOS build (the define is not version-gated).
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  The code's comment ("This can be removed if macOS 10.9 to 10.11 support
+  is dropped") reads as Mozilla's own from when it supported 10.9 to
+  10.11 (removal bug not identified).
+Security: Low. The lock protects RLBox sandbox state; Firefox's RWLock is
+  a well-tested primitive.
+Test: compiles for a 10.9 or 10.10 target; pages using a sandboxed library
+  (spell check, fonts via OTS, Ogg) work.
+---
+ config/external/rlbox/rlbox_config.h | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/config/external/rlbox/rlbox_config.h b/config/external/rlbox/rlbox_config.h
+index bca235901471247b0bafaf3203451921ada3042b..cd221b50b55064f8e2d7acdbb68d33e352ccc8eb 100644
+--- a/config/external/rlbox/rlbox_config.h
++++ b/config/external/rlbox/rlbox_config.h
+@@ -7,6 +7,26 @@
+ 
+ #include "mozilla/Assertions.h"
+ 
++#ifdef XP_MACOSX
++
++// RLBox uses c++17's shared_locks by default, even for the noop_sandbox
++// However c++17 shared_lock is not supported on macOS 10.9 to 10.11
++// Thus we use Firefox's shared lock implementation
++// This can be removed if macOS 10.9 to 10.11 support is dropped
++#  include "mozilla/RWLock.h"
++namespace rlbox {
++struct rlbox_shared_lock {
++  mozilla::StaticRWLock rwlock;
++};
++}  // namespace rlbox
++#  define RLBOX_USE_CUSTOM_SHARED_LOCK
++#  define RLBOX_SHARED_LOCK(name) rlbox::rlbox_shared_lock name
++#  define RLBOX_ACQUIRE_SHARED_GUARD(name, ...) \
++    mozilla::StaticAutoReadLock name((__VA_ARGS__).rwlock)
++#  define RLBOX_ACQUIRE_UNIQUE_GUARD(name, ...) \
++    mozilla::StaticAutoWriteLock name((__VA_ARGS__).rwlock)
++
++#endif
+ // All uses of rlbox's function and callbacks invocations are on a single
+ // thread right now, so we disable rlbox thread checks for performance
+ // See (Bug 1739298) for more details

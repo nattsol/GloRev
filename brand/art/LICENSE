@@ -1,0 +1,13 @@
+The image files in this folder are under the Mozilla Public License, v. 2.0, like the rest of this repository.
+If a copy of the MPL was not distributed with these files, you can obtain one at https://mozilla.org/MPL/2.0/.
+
+However, the MPL grants no rights in names or logos (MPL 2.0, section 2.3). The GloRev name and the GloRev
+icon and wordmark identify the builds published from this repository. You may use them unchanged to write about, link to,
+or package an unmodified GloRev release.
+
+If you publish a build with any change, give it a different name and a different icon: set your own values in
+brand/brand.conf and put your own artwork in place of these files. This is the same thing Mozilla asks of anyone who
+rebuilds Firefox, and it lets people tell builds apart, so that a problem in one is not blamed on another.
+
+The sources are in src/ (SVG); src/make.py makes every file here and in ../screens/ from them. The wordmark is the name
+set in Inter (SIL Open Font License 1.1) and converted to outlines.

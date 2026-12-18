@@ -1,0 +1,32 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="220" height="156" viewBox="0 0 220 156"><svg x="0" y="8.38" width="219.633" height="135.773" viewBox="0 0 220 136" preserveAspectRatio="xMidYMid meet" overflow="visible"><g >
+  <defs>
+    <linearGradient id="n58-case" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#2F619A"/>
+      <stop offset=".48" stop-color="#112D60"/>
+      <stop offset="1" stop-color="#0A1F4A"/>
+    </linearGradient>
+    <linearGradient id="n58-cuff" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFD629"/>
+      <stop offset="1" stop-color="#FF9508"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(-12 110 68)">
+    <g fill="none" stroke-linecap="round">
+      <path d="M17 30C35 9 69 23 60 41C54 52 26 45 26 58C26 73 49 66 77 68M144 68C174 70 197 63 197 78C197 95 166 86 162 97C155 114 188 128 205 107"
+        stroke="#112D60" stroke-width="10"/>
+      <path d="M17 29C35 8 69 22 60 40C54 51 26 44 26 57C26 72 49 65 77 67M144 67C174 69 197 62 197 77C197 94 166 85 162 96C155 113 188 127 205 106"
+        stroke="#518CC2" stroke-width="4"/>
+    </g>
+    <path d="M62 63h14v10H62q-4 0-4-4v-2q0-4 4-4Zm83 0h14q4 0 4 4v2q0 4-4 4h-14Z" fill="#2F619A"/>
+    <path d="M74 56h20q6 0 6 6v12q0 6-6 6H74q-6 0-6-6V62q0-6 6-6Z" fill="url(#n58-case)" stroke="#2F619A" stroke-width="2"/>
+    <rect x="86" y="53" width="19" height="30" rx="7" fill="url(#n58-cuff)"/>
+    <rect x="96" y="59" width="9" height="18" rx="4.5" fill="#DB4608"/>
+    <rect x="99" y="61" width="6" height="14" rx="3" fill="#112D60"/>
+    <path d="M125 62h8v4h-12v-1q0-3 4-3Zm0 8h8v4h-12v-1q0-3 4-3Z" fill="#FFD629"/>
+    <path d="M137 56h12q6 0 6 6v12q0 6-6 6h-12q-6 0-6-6V62q0-6 6-6Z" fill="url(#n58-case)" stroke="#2F619A" stroke-width="2"/>
+    <rect x="129" y="53" width="11" height="30" rx="5.5" fill="url(#n58-cuff)"/>
+  </g>
+</g></svg></svg>

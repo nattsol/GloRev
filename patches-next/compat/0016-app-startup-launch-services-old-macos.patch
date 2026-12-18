@@ -1,0 +1,588 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] App startup, Launch Services and Apple Events on old macOS
+
+What: Restores the pre-10.13 Apple Event handlers that open URLs and files
+  passed by other apps, uses older Launch Services and NSTask calls,
+  replaces the 10.12+ XPC install-from-disk-image helper with the older
+  updater-based elevated install (only compiled with the updater),
+  clamps the descriptor limit to OPEN_MAX before macOS 11, lets the
+  profile manager start without the updater, keeps about:support from
+  hanging when process info cannot be read.
+Why: Each replaced call is newer than these systems.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  and 1799d7b99a3e (profile manager without the updater), 477557811305
+  (about:support try/catch).
+Security: Low. Apple Event URL opening is how other apps (Mail, Messages)
+  open links, same as older Firefox. The elevated install path is only in
+  builds with the updater.
+Test: on 10.10 a link clicked in Mail opens in the browser; about:support
+  loads fully; -P opens the profile manager.
+---
+ toolkit/modules/Troubleshoot.sys.mjs             |  10 +-
+ toolkit/xre/MacApplicationDelegate.mm            |  91 +++++++++++
+ toolkit/xre/MacLaunchHelper.mm                   |  29 +++-
+ toolkit/xre/MacRunFromDmgUtils.mm                | 169 +++++---------------
+ toolkit/xre/nsAppRunner.cpp                      |  11 +-
+ toolkit/xre/nsCommandLineServiceMac.mm           |   7 +-
+ toolkit/xre/nsNativeAppSupportCocoa.mm           |   2 +-
+ uriloader/exthandler/mac/nsOSHelperAppService.mm |  16 +-
+ 8 files changed, 192 insertions(+), 143 deletions(-)
+
+diff --git a/toolkit/modules/Troubleshoot.sys.mjs b/toolkit/modules/Troubleshoot.sys.mjs
+index d766d50cc0f06377bc971f52e22f08ca9ddbb6ea..ab0d980bfbfb5f99ef0649dc1c79656a2af2ecb5 100644
+--- a/toolkit/modules/Troubleshoot.sys.mjs
++++ b/toolkit/modules/Troubleshoot.sys.mjs
+@@ -393,7 +393,15 @@ var dataProviders = {
+ 
+   processes: async function processes(done) {
+     let remoteTypes = {};
+-    const processInfo = await ChromeUtils.requestProcInfo();
++    let processInfo;
++    try {
++      processInfo = await ChromeUtils.requestProcInfo();
++    } catch (e) {
++      // requestProcInfo can reject on legacy macOS; without this, done() is
++      // never called and the about:support snapshot never resolves.
++      console.error("Unable to collect process information", e);
++      processInfo = { children: [] };
++    }
+     for (let i = 0; i < processInfo.children.length; i++) {
+       let remoteType;
+       try {
+diff --git a/toolkit/xre/MacApplicationDelegate.mm b/toolkit/xre/MacApplicationDelegate.mm
+index 96652d0e54e6ded98158fd6a751f788d08c606e2..f4aeb72c8c2c6b837b6da3e6150377bc9241597d 100644
+--- a/toolkit/xre/MacApplicationDelegate.mm
++++ b/toolkit/xre/MacApplicationDelegate.mm
+@@ -40,6 +40,7 @@
+ #include "nsCommandLine.h"
+ #include "nsStandaloneNativeMenu.h"
+ #include "nsCocoaUtils.h"
++#include "nsCocoaFeatures.h"
+ #include "nsMenuBarX.h"
+ #include "mozilla/NeverDestroyed.h"
+ 
+@@ -232,6 +233,24 @@ nsTArray<nsCString> TakeStartupURLs() { return std::move(StartupURLs()); }
+   NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+ 
+   if ((self = [super init])) {
++    if (!nsCocoaFeatures::OnHighSierraOrLater()) {
++      NSAppleEventManager* aeMgr = [NSAppleEventManager sharedAppleEventManager];
++
++      [aeMgr setEventHandler:self
++                 andSelector:@selector(handleAppleEvent:withReplyEvent:)
++               forEventClass:kInternetEventClass
++                  andEventID:kAEGetURL];
++
++      [aeMgr setEventHandler:self
++                 andSelector:@selector(handleAppleEvent:withReplyEvent:)
++               forEventClass:'WWW!'
++                  andEventID:'OURL'];
++
++      [aeMgr setEventHandler:self
++                 andSelector:@selector(handleAppleEvent:withReplyEvent:)
++               forEventClass:kCoreEventClass
++                  andEventID:kAEOpenDocuments];
++   }
+     if (![NSApp windowsMenu]) {
+       // If the application has a windows menu, it will keep it up to date and
+       // prepend the window list to the Dock menu automatically.
+@@ -245,6 +264,23 @@ nsTArray<nsCString> TakeStartupURLs() { return std::move(StartupURLs()); }
+   NS_OBJC_END_TRY_BLOCK_RETURN(nil);
+ }
+ 
++- (void)dealloc {
++  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
++
++  if (!nsCocoaFeatures::OnHighSierraOrLater()) {
++    NSAppleEventManager* aeMgr = [NSAppleEventManager sharedAppleEventManager];
++    [aeMgr removeEventHandlerForEventClass:kInternetEventClass
++                                andEventID:kAEGetURL];
++    [aeMgr removeEventHandlerForEventClass:'WWW!' andEventID:'OURL'];
++    [aeMgr removeEventHandlerForEventClass:kCoreEventClass
++                                andEventID:kAEOpenDocuments];
++  }
++  [super dealloc];
++
++  NS_OBJC_END_TRY_IGNORE_BLOCK;
++}
++
++
+ // The method that NSApplication calls upon a request to reopen, such as when
+ // the Dock icon is clicked and no windows are open. A "visible" window may be
+ // miniaturized, so we can't skip nsCocoaNativeReOpen() if 'flag' is 'true'.
+@@ -380,8 +416,13 @@ nsTArray<nsCString> TakeStartupURLs() { return std::move(StartupURLs()); }
+ 
+ - (BOOL)application:(NSApplication*)application
+     continueUserActivity:(NSUserActivity*)userActivity
++#if defined(MAC_OS_X_VERSION_10_14) && \
++    MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_14
+       restorationHandler:
+           (void (^)(NSArray<id<NSUserActivityRestoring>>*))restorationHandler {
++#else
++      restorationHandler:(void (^)(NSArray*))restorationHandler {
++#endif
+   if (![userActivity.activityType
+           isEqualToString:NSUserActivityTypeBrowsingWeb]) {
+     return NO;
+@@ -396,6 +437,56 @@ nsTArray<nsCString> TakeStartupURLs() { return std::move(StartupURLs()); }
+   NSLog(@"Failed to continue user activity %@: %@", userActivityType, error);
+ }
+ 
++// opened. It will be called once for each selected document.
++- (BOOL)application:(NSApplication*)theApplication
++           openFile:(NSString*)filename {
++  if(nsCocoaFeatures::OnHighSierraOrLater()) {
++    return false;
++  }
++
++  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
++  return [self openURLs:((NSArray<NSURL*>*) @[filename])];
++  NS_OBJC_END_TRY_BLOCK_RETURN(NO);
++}
++
++- (void)handleAppleEvent:(NSAppleEventDescriptor*)event
++          withReplyEvent:(NSAppleEventDescriptor*)replyEvent {
++  if (!event) return;
++
++  AutoAutoreleasePool pool;
++
++  bool isGetURLEvent = ([event eventClass] == kInternetEventClass &&
++                        [event eventID] == kAEGetURL);
++
++  if (isGetURLEvent ||
++      ([event eventClass] == 'WWW!' && [event eventID] == 'OURL')) {
++    NSString* urlString =
++        [[event paramDescriptorForKeyword:keyDirectObject] stringValue];
++    NSURL* url = [NSURL URLWithString:urlString];
++
++    [self openURLs:@[url]];
++  } else if ([event eventClass] == kCoreEventClass &&
++             [event eventID] == kAEOpenDocuments) {
++    NSAppleEventDescriptor* fileListDescriptor =
++        [event paramDescriptorForKeyword:keyDirectObject];
++    if (!fileListDescriptor) return;
++
++    // Descriptor list indexing is one-based...
++    NSInteger numberOfFiles = [fileListDescriptor numberOfItems];
++    for (NSInteger i = 1; i <= numberOfFiles; i++) {
++      NSString* urlString =
++          [[fileListDescriptor descriptorAtIndex:i] stringValue];
++      if (!urlString) continue;
++
++      // We need a path, not a URL
++      NSURL* url = [NSURL URLWithString:urlString];
++      if (!url) continue;
++
++      [self application:NSApp openFile:[url path]];
++    }
++  }
++}
++
+ - (BOOL)openURLs:(NSArray<NSURL*>*)urls {
+   nsTArray<const char*> args([urls count] * 2 + 2);
+   // Placeholder for unused program name.
+diff --git a/toolkit/xre/MacLaunchHelper.mm b/toolkit/xre/MacLaunchHelper.mm
+index ecd18a7ed16162bc9cb0aa8b3c8fd82b9a8f9f4e..540005c8200fa39d06ddfdf8e745347dce34dc2e 100644
+--- a/toolkit/xre/MacLaunchHelper.mm
++++ b/toolkit/xre/MacLaunchHelper.mm
+@@ -40,11 +40,16 @@ void LaunchTask(NSString* aPath, NSArray* aArguments) {
+ 
+   @try {
+     NSTask* task = [[NSTask alloc] init];
+-    [task setExecutableURL:[NSURL fileURLWithPath:aPath]];
+     if (aArguments) {
+       [task setArguments:aArguments];
+     }
+-    [task launchAndReturnError:nil];
++    if (@available(macOS 10.13, *)) {
++      [task setExecutableURL:[NSURL fileURLWithPath:aPath]];
++      [task launchAndReturnError:nil];
++    } else {
++      [task setLaunchPath:aPath];
++      [task launch];
++    }
+     [task waitUntilExit];
+     [task release];
+   } @catch (NSException* e) {
+@@ -77,6 +82,7 @@ void LaunchMacAppWithBundle(NSString* aBundlePath, NSArray* aArguments) {
+     StripQuarantineBit(launchPath);
+     RegisterAppWithLaunchServices(launchPath);
+ 
++    if(@available(macOS 10.15, *)) {
+     // We use NSWorkspace to register the application into the
+     // `TALAppsToRelaunchAtLogin` list and allow for macOS session resume.
+     // This API only works with `.app`s.
+@@ -97,9 +103,16 @@ void LaunchMacAppWithBundle(NSString* aBundlePath, NSArray* aArguments) {
+              }
+              dispatch_semaphore_signal(semaphore);
+            }];
+-
+     // We use a semaphore to wait for the application to launch.
+     dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
++    } else {
++      NSError *error=nil;
++      [[NSWorkspace sharedWorkspace] launchApplicationAtURL:[NSBundle mainBundle].bundleURL
++                                                    options:NSWorkspaceLaunchAsync|NSWorkspaceLaunchNewInstance
++                                              configuration:@{NSWorkspaceLaunchConfigurationArguments:aArguments, NSWorkspaceLaunchConfigurationEnvironment:[[NSProcessInfo processInfo] environment]}
++                                                      error:&error];
++
++      }
+   } @catch (NSException* e) {
+     NSLog(@"%@: %@", e.name, e.reason);
+   }
+@@ -117,14 +130,20 @@ static void LaunchChildMacWithEnvironment(int aArgc, char** aArgv, pid_t* aPid,
+     for (int i = 1; i < aArgc; i++) {
+       [arguments addObject:[NSString stringWithUTF8String:aArgv[i]]];
+     }
++
+     NSTask* task = [[NSTask alloc] init];
+-    [task setExecutableURL:[NSURL fileURLWithPath:launchPath]];
+-    [task setArguments:arguments];
+     if (aEnvironment) {
+       [task setEnvironment:aEnvironment];
+     }
+     NSError* error = nil;
++    [task setArguments:arguments];
++    if(@available(macOS 10.13, *)) {
++      [task setExecutableURL:[NSURL fileURLWithPath:launchPath]];
+     [task launchAndReturnError:&error];
++    } else {
++      [task setLaunchPath:launchPath];
++      [task launch];
++    }
+     if (!error && aPid) {
+       *aPid = [task processIdentifier];
+       [task waitUntilExit];
+diff --git a/toolkit/xre/MacRunFromDmgUtils.mm b/toolkit/xre/MacRunFromDmgUtils.mm
+index d930f8f688aec522f4f46761e1783d621b7492ae..0e0571c809870475c235c41bc2ea7e71dccba3f3 100644
+--- a/toolkit/xre/MacRunFromDmgUtils.mm
++++ b/toolkit/xre/MacRunFromDmgUtils.mm
+@@ -6,15 +6,13 @@
+ #include <ApplicationServices/ApplicationServices.h>
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <CoreServices/CoreServices.h>
+-#include <Foundation/Foundation.h>
+ #include <IOKit/IOKitLib.h>
+-#include <os/log.h>
+ #include <string.h>
+ #include <sys/mount.h>
+ #include <sys/param.h>
+ 
+-#include "MacLaunchHelper.h"
+ #include "MacRunFromDmgUtils.h"
++#include "MacLaunchHelper.h"
+ 
+ #include "mozilla/ErrorResult.h"
+ #include "mozilla/intl/Localization.h"
+@@ -32,22 +30,10 @@
+ #  include "nsUpdateDriver.h"
+ #endif
+ 
+-// Exported from toolkit/mozapps/dmgInstallHelper
+-#import "dmgInstallProtocol.h"
+-
+-#ifndef MOZ_RUNINIT
+-#  define MOZ_RUNINIT __attribute__((annotate("moz_global_var")))
+-#endif
+-
+-MOZ_RUNINIT static const os_log_t runFromDMGLogger =
+-    os_log_create("org.mozilla.firefox", "runFromDMG");
+-
+ // For IOKit docs, see:
+ // https://developer.apple.com/documentation/iokit
+ // https://developer.apple.com/library/archive/documentation/DeviceDrivers/Conceptual/IOKitFundamentals/
+ 
+-using namespace mozilla::MacLaunchHelper;
+-
+ namespace mozilla::MacRunFromDmgUtils {
+ 
+ /**
+@@ -204,9 +190,7 @@ static bool AskUserIfWeShouldInstall() {
+   //          |         |       |               | (User selects button)
+   //          |         |       | <---------   done
+   //          |         |       |
+-  //          |         |       | -----> task
+-  //          |         |       |         | ----> [NSApp stop:nil]
+-  //          |         |       |         | <----
++  //          |         |       | -----> [NSApp stop:nil]
+   //          |         |       | <-----
+   //          |         | <-----
+   //          | <-------
+@@ -214,14 +198,7 @@ static bool AskUserIfWeShouldInstall() {
+   __block NSInteger result = -1;
+   dispatch_async(dispatch_get_main_queue(), ^{
+     result = [alert runModal];
+-
+-    // dispatch this back onto the queue to give the run loop
+-    // time to clean up after the alert has ended.
+-    // If we don't do this, the alert window stays on screen
+-    // until a runloop is running.
+-    dispatch_async(dispatch_get_main_queue(), ^{
+-      [NSApp stop:nil];
+-    });
++    [NSApp stop:nil];
+   });
+ 
+   [NSApp run];
+@@ -279,131 +256,65 @@ static void ShowInstallFailedDialog() {
+   NS_OBJC_END_TRY_IGNORE_BLOCK;
+ }
+ 
+-// Install the DMGInstallHelper as an elevated helper and use it to install
+-bool LaunchElevatedDmgInstall(NSString* aBundlePath, NSString* aDestPath) {
+-  NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+-
+-  os_log_info(runFromDMGLogger, "Launch elevated DMG Install");
+-  bool didSucceed = InstallPrivilegedHelperWithId(
+-      "org.mozilla.dmgInstallHelper", runFromDMGLogger);
+-
+-  os_log_info(runFromDMGLogger, "Installed helper: %s",
+-              didSucceed ? "Yes" : "No");
+-  if (!didSucceed) {
+-    return false;
++#ifdef MOZ_UPDATER
++bool LaunchElevatedDmgInstall(NSString* aBundlePath, NSArray* aArguments) {
++  NSTask* task = [[NSTask alloc] init];
++  if (aArguments) {
++    [task setArguments:aArguments];
+   }
+-
+-  NSXPCConnection* connection = [[[NSXPCConnection alloc]
+-      initWithMachServiceName:@"org.mozilla.dmgInstallHelper"
+-                      options:NSXPCConnectionPrivileged] autorelease];
+-
+-  if (connection == nil) {
+-    os_log_error(runFromDMGLogger, "Failed connection");
+-
+-    return false;
++  if (@available(macOS 10.13, *)) {
++    [task setExecutableURL:[NSURL fileURLWithPath:aBundlePath]];
++  [task launchAndReturnError:nil];
++  } else {
++    [task setLaunchPath:aBundlePath];
++    [task launch];
+   }
+-
+-  __block BOOL remoteResult = NO;
+-
+-  NSXPCInterface* dmgInstaller =
+-      [NSXPCInterface interfaceWithProtocol:@protocol(DMGInstallProtocol)];
+-  connection.remoteObjectInterface = dmgInstaller;
+-  connection.invalidationHandler = ^() {
+-    os_log_error(runFromDMGLogger, "Connection invalidated");
+-  };
+-
+-  connection.interruptionHandler = ^() {
+-    os_log_error(runFromDMGLogger, "Connection interrupted");
+-  };
+-
+-  [connection resume];
+-
+-  os_log_info(runFromDMGLogger, "Connection resumed");
+-
+-  id proxy = [connection synchronousRemoteObjectProxyWithErrorHandler:^(
+-                             NSError* error) {
+-    if (error != nil) {
+-      remoteResult = NO;
+-      os_log_error(runFromDMGLogger, "Remote proxy error: %{public}@", error);
+-    }
+-  }];
+-
+-  if (proxy == nil) {
+-    os_log_error(runFromDMGLogger, "Failed to get proxy");
+-
+-    return false;
++  bool didSucceed = InstallPrivilegedHelper();
++  [task waitUntilExit];
++  [task release];
++  if (!didSucceed) {
++    AbortElevatedUpdate();
+   }
+-
+-  os_log_info(runFromDMGLogger, "Installing... %p", proxy);
+-
+-  [proxy
+-      installDMGFromPath:aBundlePath
+-               withReply:^(BOOL result) {
+-                 os_log_info(runFromDMGLogger, "Got response: %s",
+-                             result ? "success" : "failure");
+-                 remoteResult = result;
+-
+-                 os_log_info(runFromDMGLogger, "Requesting helper terminate");
+-
+-                 [proxy terminateDMGInstallHelper];
+-                 [connection invalidate];
+-               }];
+-
+-  os_log_info(runFromDMGLogger, "Exiting: %s",
+-              remoteResult ? "success" : "failure");
+-  return remoteResult;
+-
+-  NS_OBJC_END_TRY_BLOCK_RETURN(false);
++  return didSucceed;
+ }
++#endif
+ 
+ // Note: both arguments are expected to contain the app name (to end with
+ // '.app').
+ static bool InstallFromPath(NSString* aBundlePath, NSString* aDestPath) {
+-  os_log_info(runFromDMGLogger,
+-              "Installing from path: %{public}@ to %{public}@", aBundlePath,
+-              aDestPath);
+   bool installSuccessful = false;
+   NSFileManager* fileManager = [NSFileManager defaultManager];
+-
+-  bool alwaysElevate = false;
+-#ifdef DMG_INSTALL_HELPER_DEBUG
+-  alwaysElevate = (getenv("MOZ_DMG_INSTALL_HELPER_ALWAYS_ELEVATE") != nullptr);
+-  os_log_info(runFromDMGLogger, "Always elevate: %{public}s",
+-              alwaysElevate ? "yes" : "no");
+-#endif
+-
+-  if (!alwaysElevate && [fileManager copyItemAtPath:aBundlePath
+-                                             toPath:aDestPath
+-                                              error:nil]) {
++  if ([fileManager copyItemAtPath:aBundlePath toPath:aDestPath error:nil]) {
+     installSuccessful = true;
+   }
+ 
+-  os_log_info(runFromDMGLogger, "Unelevated installation: %s",
+-              installSuccessful ? "success" : "failed");
+-
++#ifdef MOZ_UPDATER
+   // The installation may have been unsuccessful if the user did not have the
+   // rights to write to the Applications directory. Check for this situation and
+-  // launch an elevated helper application.
++  // launch an elevated installation if necessary. Rather than creating a new,
++  // dedicated executable for this installation and incurring the
++  // added maintenance burden of yet another executable, we are using the
++  // updater binary. Since bug 394984 landed, the updater has the ability to
++  // install and launch itself as a Privileged Helper tool, which is what is
++  // necessary here.
+   NSString* destDir = [aDestPath stringByDeletingLastPathComponent];
+-  BOOL isWritable =
+-      !alwaysElevate && [fileManager isWritableFileAtPath:destDir];
+-  if (!installSuccessful && !isWritable) {
+-    os_log_info(runFromDMGLogger, "Installing elevated");
+-
+-    installSuccessful = LaunchElevatedDmgInstall(aBundlePath, aDestPath);
+-    if (!installSuccessful) {
+-      os_log_error(runFromDMGLogger, "Elevated DMG install failed.");
+-      return false;
+-    }
++  if (!installSuccessful && ![fileManager isWritableFileAtPath:destDir]) {
++    NSString* updaterBinPath = [NSString pathWithComponents:@[
++      aBundlePath, @"Contents", @"MacOS",
++      [NSString stringWithUTF8String:UPDATER_APP], @"Contents", @"MacOS",
++      [NSString stringWithUTF8String:UPDATER_BIN]
++    ]];
++
++    NSArray* arguments = @[ @"-dmgInstall", aBundlePath, aDestPath ];
++    LaunchElevatedDmgInstall(updaterBinPath, arguments);
++    installSuccessful = [fileManager fileExistsAtPath:aDestPath];
+   }
++#endif
+ 
+   if (!installSuccessful) {
+-    os_log_error(runFromDMGLogger, "Unknown install failure.");
+     return false;
+   }
+ 
+-  os_log_info(runFromDMGLogger, "Installed successful");
+-
+   // Pin to dock:
+   nsresult rv;
+   nsCOMPtr<nsIMacDockSupport> dockSupport =
+diff --git a/toolkit/xre/nsAppRunner.cpp b/toolkit/xre/nsAppRunner.cpp
+index 6153d33b8e9681741b1ddfb31a72806c7fbdd84e..640278351b91c97a9d0a09de404969711834cd0a 100644
+--- a/toolkit/xre/nsAppRunner.cpp
++++ b/toolkit/xre/nsAppRunner.cpp
+@@ -180,6 +180,7 @@
+ 
+ #ifdef XP_UNIX
+ #  include <errno.h>
++#  include <limits.h>
+ #  include <pwd.h>
+ #  include <string.h>
+ #  include <sys/resource.h>
+@@ -4191,7 +4192,15 @@ void mozilla::startup::IncreaseDescriptorLimits() {
+     } else {
+       rlim.rlim_cur = kFDs;
+     }
+-    if (setrlimit(RLIMIT_NOFILE, &rlim) != 0) {
++    int rv = setrlimit(RLIMIT_NOFILE, &rlim);
++#  ifdef XP_DARWIN
++    // Before macOS 11, values above OPEN_MAX fail with EINVAL.
++    if (rv != 0 && errno == EINVAL && rlim.rlim_cur > OPEN_MAX) {
++      rlim.rlim_cur = OPEN_MAX;
++      rv = setrlimit(RLIMIT_NOFILE, &rlim);
++    }
++#  endif
++    if (rv != 0) {
+       Output(false, "setrlimit: %s\n", strerror(errno));
+     }
+   }
+diff --git a/toolkit/xre/nsCommandLineServiceMac.mm b/toolkit/xre/nsCommandLineServiceMac.mm
+index 3fc9808a55248dbcd289050a37521e75d19e1f37..90e2d6ff1071e651dce5f06a2e2c3e9220d08006 100644
+--- a/toolkit/xre/nsCommandLineServiceMac.mm
++++ b/toolkit/xre/nsCommandLineServiceMac.mm
+@@ -61,8 +61,11 @@ void SetupMacCommandLine(int& argc, char**& argv, bool forRestart) {
+     NSString* updaterPath = [[path stringByDeletingLastPathComponent]
+         stringByAppendingPathComponent:
+             @"updater.app/Contents/MacOS/org.mozilla.updater"];
+-    AddToCommandLine(updaterPath.UTF8String);
+-    AddToCommandLine("--openAppBundle");
++    // Builds configured with --disable-updater do not ship the updater.
++    if ([[NSFileManager defaultManager] fileExistsAtPath:updaterPath]) {
++      AddToCommandLine(updaterPath.UTF8String);
++      AddToCommandLine("--openAppBundle");
++    }
+   }
+ 
+   // We adjust the path to point to the .app bundle, rather than the executable
+diff --git a/toolkit/xre/nsNativeAppSupportCocoa.mm b/toolkit/xre/nsNativeAppSupportCocoa.mm
+index 34233c169310df4e0d29ebcdb43023b799a45fd6..819f918c76e3cb72cef35fd1dd81c994bcef4e46 100644
+--- a/toolkit/xre/nsNativeAppSupportCocoa.mm
++++ b/toolkit/xre/nsNativeAppSupportCocoa.mm
+@@ -69,7 +69,7 @@ NS_IMETHODIMP nsNativeAppSupportCocoa::Start(bool* _retval) {
+ 
+   int major, minor, bugfix;
+   nsCocoaFeatures::GetSystemVersion(major, minor, bugfix);
+-  if (major >= 11 || (major == 10 && minor >= 15)) {
++  if (major >= 11 || (major == 10 && minor >= 7)) {
+     *_retval = true;
+   } else {
+     NSLog(@"Minimum OS version requirement not met!");
+diff --git a/uriloader/exthandler/mac/nsOSHelperAppService.mm b/uriloader/exthandler/mac/nsOSHelperAppService.mm
+index 305b31bc69009a799d005bb4d0c0947dfb0ae331..0552f50103d550f05dbc4d04c69f4a4da9c05e2f 100644
+--- a/uriloader/exthandler/mac/nsOSHelperAppService.mm
++++ b/uriloader/exthandler/mac/nsOSHelperAppService.mm
+@@ -37,10 +37,18 @@ nsresult GetDefaultBundleURL(const nsACString& aScheme, CFURLRef* aBundleURL) {
+       CFURLRef lookupCFURL =
+           ::CFURLCreateWithString(NULL, lookupCFString, NULL);
+       if (lookupCFURL) {
+-        *aBundleURL =
+-            ::LSCopyDefaultApplicationURLForURL(lookupCFURL, kLSRolesAll, NULL);
+-        if (*aBundleURL) {
+-          rv = NS_OK;
++        if (@available(macOS 10.10, *)) {
++          *aBundleURL = ::LSCopyDefaultApplicationURLForURL(
++              lookupCFURL, kLSRolesAll, nullptr);
++          if (*aBundleURL) {
++            rv = NS_OK;
++          }
++        } else {
++          OSStatus error = ::LSGetApplicationForURL(
++              lookupCFURL, kLSRolesAll, nullptr, aBundleURL);
++          if (error == noErr && *aBundleURL) {
++            rv = NS_OK;
++          }
+         }
+         ::CFRelease(lookupCFURL);
+       }

@@ -1,0 +1,39 @@
+# Services hardening: build options. The recipe sources this from its mozconfig
+# after brand.conf. Reasons for each line: docs/SERVICES.md and docs/UPDATES.md.
+#
+# Inputs (environment, set by the recipe):
+#   OMB_SAFEBROWSING_KEYFILE  file holding the project's Google Safe Browsing API key.
+#                             Unset: Safe Browsing lists stay off (test builds only).
+#   OMB_UPDATER=1             build the updater; needs services-mar-certs.patch in the
+#                             series and the two values below. Unset or 0: no updater.
+#   OMB_MAR_CHANNEL_ID        MAR channel id; never changes once a release is out.
+#   OMB_UPDATE_URL            https update.xml URL template, e.g.
+#                             https://<host>/update/%BUILD_TARGET%/%CHANNEL%/update.xml
+#
+# Must never be set for a release: MOZILLA_OFFICIAL (Mozilla's own builds only:
+# telemetry upload, Mozilla terms-of-use prompt, Mozilla's Safe Browsing client
+# id), --with-unsigned-addon-scopes, --enable-unverified-updates.
+
+# Extension signing compiled in, as in Firefox Release. ESR leaves it to a pref
+# that anyone at the keyboard can switch off.
+export MOZ_REQUIRE_SIGNING=1
+
+if [ -n "${OMB_SAFEBROWSING_KEYFILE:-}" ]; then
+  ac_add_options --with-google-safebrowsing-api-keyfile="$OMB_SAFEBROWSING_KEYFILE"
+fi
+
+# No crash reports: Mozilla's crash server is for Mozilla's builds and we run none.
+ac_add_options --disable-crashreporter
+
+ac_add_options --enable-update-channel=esr
+if [ "${OMB_UPDATER:-0}" = 1 ]; then
+  ac_add_options --enable-updater
+  # Background update scheduling is Windows-only upstream; this keeps any
+  # launchd job off the Mac.
+  ac_add_options --disable-update-agent
+  export MAR_CHANNEL_ID="$OMB_MAR_CHANNEL_ID"
+  export ACCEPTED_MAR_CHANNEL_IDS="$OMB_MAR_CHANNEL_ID"
+  export MOZ_APPUPDATE_URL="$OMB_UPDATE_URL"
+else
+  ac_add_options --disable-updater
+fi

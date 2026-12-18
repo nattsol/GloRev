@@ -1,0 +1,16 @@
+# Popular public pages, picked for variety. One URL per line; lines starting with # are ignored.
+https://www.google.com/
+https://www.youtube.com/
+https://www.facebook.com/
+https://accounts.google.com/
+https://www.reddit.com/
+https://en.wikipedia.org/wiki/Main_Page
+https://www.nytimes.com/
+https://www.bbc.com/news
+https://www.amazon.com/
+https://www.pinterest.com/
+https://www.weather.gov/
+https://www.pbs.org/
+https://www.craigslist.org/
+https://github.com/
+https://www.usps.com/

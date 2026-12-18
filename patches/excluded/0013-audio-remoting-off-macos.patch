@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: audio remoting off on macOS
+
+Excluded: Momiji's media.cubeb.sandbox default of false on macOS, which
+  would have pages play their audio from the content process. With the
+  content sandbox on, Firefox turns audio remoting on whatever this
+  preference says (dom/media/CubebUtils.cpp), and the sandbox is on for
+  every macOS version our builds run on (10.9 and later), so the change had
+  no effect. hardening/sandbox-03 fixes the wake-up that made remoting hang
+  before 10.13; with it, about:support and audio and video playback pass
+  with the sandbox on on a 2010 iMac on OS X 10.10.5. Mozilla's default
+  stands.
+Origin: Momiji commit 477557811305 ("Fix: fix freeze about:support by
+  restoring try/catch in Troubleshoot.sys.mjs and disable sandboxed").
+---
+ modules/libpref/init/StaticPrefList.yaml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
+index 4d1e0ef79487e1bb39db727f3925b13dffef91d1..b3b8436419f948b26f70272d372816a3a81926a2 100644
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -11991,7 +11991,7 @@
+ - name: media.cubeb.sandbox
+   type: bool
+   mirror: always
+-#if defined(XP_LINUX) || defined(XP_WIN) || defined(XP_MACOSX)
++#if defined(XP_LINUX) || defined(XP_WIN)
+   value: true
+ #else
+   value: false

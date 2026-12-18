@@ -1,0 +1,110 @@
+# omb input lock for Mozilla Firefox 153.9.0esr. Every byte the build reads is named here; build.sh refuses anything else.
+#   set NAME VALUE                       a fixed value
+#   file NAME SHA256 URL [ROLE [OF]]     a download, checked by sha256 (ROLE: toolchains = unpacked into the toolchain
+#                                        folder; provenance = Mozilla's signed chain-of-trust record for toolchain OF;
+#                                        sdk = Apple's SDK package)
+#   git NAME COMMIT URL                  a git commit (the commit hash is the content address)
+# Toolchain lines come from tools/lock-update.py; docs/PROVENANCE.md says where each came from and how to check it.
+
+set MOZ_VERSION 153.9.0esr
+set MOZ_TAG FIREFOX_153_9_0esr_RELEASE
+set MOZ_COMMIT ddb95fa1bb32e33d7ed8c6b615d83b0fb18eadd1
+set MOZ_KEY_FPR 14F26682D0916CDD81E37B6D61B7B526D98F0353
+
+# Time stamps inside the build: Mozilla's signature time on the source tarball (2026-12-02 03:38 UTC).
+# BUILD_DATE becomes the app's BuildID; raise it for any rebuild we publish of the same Mozilla version.
+set SOURCE_DATE_EPOCH 1796182680
+set BUILD_DATE 20261202033800
+
+# Oldest OS the binaries load on, and the oldest OS legacy-support fills in for in the main package
+set DEPLOYMENT_TARGET 10.9
+set LEGACY_MIN 10.10
+# A second package for OS X 10.9: same app, a shim built for 10.9 (not yet run on a real 10.9 Mac)
+set LEGACY_MIN_EXTRA 10.9
+
+# Build container (Containerfile): Mozilla's own base image and Debian snapshot for this release
+set CONTAINER_BASE debian@sha256:268fb24c39bca92d326dd83ea3abebe4a3f7751c804ffef23bb6d857dd343ff8
+set DEBIAN_SNAPSHOT 20261104T203743Z
+
+# Mozilla's source, signature and signing key
+file firefox-source ddfc6ee6a3c1ee1af70630a09e1273325dfaec3de3ee42dd56e0c5397b04fd56 https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/source/firefox-153.9.0esr.source.tar.xz
+file firefox-source-sig e8feabd028b396222b7e877f74f77549600bdb098de3162c5c0ad29e10bd0641 https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/source/firefox-153.9.0esr.source.tar.xz.asc
+file mozilla-key b0c538f0f145fa902ac55455d92d4e9a627c2c6865d79c81b280bcb55d75b798 https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/KEY
+
+# Rust standard library: "core2" rebuilds it from Rust's own sources (inside the rustc toolchain below) with the stock
+# compiler for the Core 2 instruction set (build.sh step rust_std); "stock" uses Rust's prebuilt one (Penryn, SSE4.1).
+set RUST_STD core2
+
+# Mozilla's toolchains for its macOS cross build of this release, and their chain-of-trust records
+# toolchain-linux64-clang-21: task KUdA07noR7u4qBzp-t09ow, index gecko.cache.level-3.toolchains.v3.linux64-clang-21.hash.e9c615eb8c8a093180a4d035d82f6dbdf76c47e287caf92884e99809b606be5b, expires 2027-11-28
+file clang db065ae78deb9426b00639ac0fe16c385ef4202592282ada024e8d16e4cf80e6 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/KUdA07noR7u4qBzp-t09ow/artifacts/public/build/clang.tar.zst toolchains
+file clang-cot 14afc4a89fae925b311be733376d79d92c36f8fdcab1cdf77198ad51eab05884 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/KUdA07noR7u4qBzp-t09ow/artifacts/public/chain-of-trust.json provenance clang
+# toolchain-linux64-rust-macos-1.94: task T1kGd6cqTyK729BuejAeaA, index gecko.cache.level-3.toolchains.v3.linux64-rust-macos-1.94.hash.fca557bc62e79e59b867076a4edc88758bee5e594bf90e96d4c3e9f1492a3052, expires 2027-11-28
+file rustc b00d87fb1e68faf6adadf97c4c74473a85b81731560803a0630d1b24ada4324f https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/T1kGd6cqTyK729BuejAeaA/artifacts/public/build/rustc.tar.zst toolchains
+file rustc-cot 89d41ab8e251d2ac1d3a085e61819c39b21d7f178329ff32b43f49199691ea66 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/T1kGd6cqTyK729BuejAeaA/artifacts/public/chain-of-trust.json provenance rustc
+# toolchain-linux64-cbindgen: task ZAS6rL0tQAWASvF5R4USdA, index gecko.cache.level-3.toolchains.v3.linux64-cbindgen.hash.ea7626d7a2ea65dd079fe96f64b9c1019d3392b2f479190f207d37ea9edd0e34, expires 2027-11-28
+file cbindgen 717fb4436088f03436e959977efe319f5237ae884596d20e29c5fac59f11fad2 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/ZAS6rL0tQAWASvF5R4USdA/artifacts/public/build/cbindgen.tar.zst toolchains
+file cbindgen-cot 66c91110bd4e742f063a6291bc5a3c3e3f7d9b6ba41ea7431a60f8e88b755c58 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/ZAS6rL0tQAWASvF5R4USdA/artifacts/public/chain-of-trust.json provenance cbindgen
+# toolchain-linux64-nasm: task HYEOKHflRY6PfsTW_KPxoA, index gecko.cache.level-3.toolchains.v3.linux64-nasm.hash.67ed27e1dc52d0b3d65ff63725b7fe1d2bbe630ac65ba685aa0ded9c574918c9, expires 2027-11-28
+file nasm 1242287c17994cf4e44864395de3b0591c2367e9dfb981ca087bf79d03674abe https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/HYEOKHflRY6PfsTW_KPxoA/artifacts/public/build/nasm.tar.zst toolchains
+file nasm-cot 1c31fdc2e71f457f58a34b29251c11785c95ac68dfd0ba1cb1a8752d7aaae8b2 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/HYEOKHflRY6PfsTW_KPxoA/artifacts/public/chain-of-trust.json provenance nasm
+# toolchain-linux64-node-22: task WQDMkfyOR2mM2TM-Ltv9mA, index gecko.cache.level-3.toolchains.v3.linux64-node-22.hash.2eee7a71e42ec72e30ba8300bcd5cfc3a30a7a6213c42f9c7126706fdbfcf8da, expires 2027-11-28
+file node 229f9f4543a3c01c3095f6671f2831326016124a1469752fd912d3399e52d9b9 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/WQDMkfyOR2mM2TM-Ltv9mA/artifacts/public/build/node.tar.zst toolchains
+file node-cot 8b48e7cc23657352769a3df2d94364d38d5b935cd641ac2a1929906828448700 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/WQDMkfyOR2mM2TM-Ltv9mA/artifacts/public/chain-of-trust.json provenance node
+# toolchain-sysroot-x86_64-linux-gnu: task SH-2F_YZSVuPpF5BVODeUw, index gecko.cache.level-3.toolchains.v3.sysroot-x86_64-linux-gnu.hash.f18eb4f18093faedb235bfa14d052234cb65568766407d95867142131994042a, expires 2027-11-28
+file sysroot-x86_64-linux-gnu a0bc5d27743946ac0581a43ad2f9572d361808e525a3dea70f14ffa663f84fc5 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/SH-2F_YZSVuPpF5BVODeUw/artifacts/public/build/sysroot-x86_64-linux-gnu.tar.zst toolchains
+file sysroot-x86_64-linux-gnu-cot 50b16dfa48bebb57ce535a904e509d0dc7095bb4abd1eb2524fd0b3a4233d362 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/SH-2F_YZSVuPpF5BVODeUw/artifacts/public/chain-of-trust.json provenance sysroot-x86_64-linux-gnu
+# toolchain-sysroot-wasm32-wasi-clang-21: task Ok7X5fkVThygrnJkkMuTFw, index gecko.cache.level-3.toolchains.v3.sysroot-wasm32-wasi-clang-21.hash.9331ced32259b7567fe6da30d2eac6c3963ebf5d974988bf4fd125a098a8308b, expires 2027-11-28
+file sysroot-wasm32-wasi a2518e2643d7852cd22342596a6b3baee80b78eb0fe5026b318ea7e265aebfb5 https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/Ok7X5fkVThygrnJkkMuTFw/artifacts/public/build/sysroot-wasm32-wasi.tar.zst toolchains
+file sysroot-wasm32-wasi-cot 343c26a48716a76425b90a0415ef29e6f7d0ed486bd06c99e720942c0211147e https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/Ok7X5fkVThygrnJkkMuTFw/artifacts/public/chain-of-trust.json provenance sysroot-wasm32-wasi
+
+# macOS 26.5 SDK: Apple's Command Line Tools package at the URL and sha512 Mozilla pins (taskcluster/kinds/toolchain/macos-sdk.yml)
+set MACOS_SDK_PREFIX Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
+set MACOS_SDK_PKG_SHA512 5db8b5a06a489a7d3ec587ebb7e01be55163128029923fc24edcad47faecd67830193c0d91e2643ee0e92f2ccca37adf20e4c42cf8de5784666f8663638b5cc5
+file macos-sdk-pkg 5f044578cd78a3a9b9c965a42d56bad609ee5d252e1d4e6aa7c42fc3f35fee7b https://swcdn.apple.com/content/downloads/09/08/047-91568-A_Y1CFZWQCD4/4xekpyz43i26dbp4enxfro8eb1q7wiujh5/CLTools_macOSNMOS_SDK.pkg sdk
+
+# MacPorts legacy-support v1.5.2: the functions OS X 10.10 lacks (clock_gettime and others), as a library next to the app
+git legacy-support f89c155cbc2ca8714e4ada66c11b222353e8d87a https://github.com/macports/macports-legacy-support
+
+
+# Rust standard library dependencies (library/Cargo.lock of the Rust release above), from crates.io
+file crate-addr2line-0.25.1 1b5d307320b3181d6d7954e663bd7c774a838b8220fe0593c86d9fb09f498b4b https://static.crates.io/crates/addr2line/addr2line-0.25.1.crate stdcrate
+file crate-adler2-2.0.1 320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa https://static.crates.io/crates/adler2/adler2-2.0.1.crate stdcrate
+file crate-cc-1.2.0 1aeb932158bd710538c73702db6945cb68a8fb08c519e6e12706b94263b36db8 https://static.crates.io/crates/cc/cc-1.2.0.crate stdcrate
+file crate-cfg-if-1.0.4 9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801 https://static.crates.io/crates/cfg-if/cfg-if-1.0.4.crate stdcrate
+file crate-dlmalloc-0.2.11 06cdfe340b16dd990c54cce79743613fa09fbb16774f33a77c9fd196f8f3fa30 https://static.crates.io/crates/dlmalloc/dlmalloc-0.2.11.crate stdcrate
+file crate-foldhash-0.2.0 77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb https://static.crates.io/crates/foldhash/foldhash-0.2.0.crate stdcrate
+file crate-fortanix-sgx-abi-0.6.1 5efc85edd5b83e8394f4371dd0da6859dff63dd387dab8568fece6af4cde6f84 https://static.crates.io/crates/fortanix-sgx-abi/fortanix-sgx-abi-0.6.1.crate stdcrate
+file crate-getopts-0.2.24 cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df https://static.crates.io/crates/getopts/getopts-0.2.24.crate stdcrate
+file crate-gimli-0.32.3 e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7 https://static.crates.io/crates/gimli/gimli-0.32.3.crate stdcrate
+file crate-hashbrown-0.16.1 841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100 https://static.crates.io/crates/hashbrown/hashbrown-0.16.1.crate stdcrate
+file crate-hermit-abi-0.5.2 fc0fef456e4baa96da950455cd02c081ca953b141298e41db3fc7e36b1da849c https://static.crates.io/crates/hermit-abi/hermit-abi-0.5.2.crate stdcrate
+file crate-libc-0.2.178 37c93d8daa9d8a012fd8ab92f088405fb202ea0b6ab73ee2482ae66af4f42091 https://static.crates.io/crates/libc/libc-0.2.178.crate stdcrate
+file crate-memchr-2.7.6 f52b00d39961fc5b2736ea853c9cc86238e165017a493d1d5c8eac6bdc4cc273 https://static.crates.io/crates/memchr/memchr-2.7.6.crate stdcrate
+file crate-miniz_oxide-0.8.9 1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316 https://static.crates.io/crates/miniz_oxide/miniz_oxide-0.8.9.crate stdcrate
+file crate-moto-rt-0.16.0 29aea9f7dfeb258e030a84e0ec38a9c2ec2063d4f45eb2db31445cfc40b3dba1 https://static.crates.io/crates/moto-rt/moto-rt-0.16.0.crate stdcrate
+file crate-object-0.37.3 ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe https://static.crates.io/crates/object/object-0.37.3.crate stdcrate
+file crate-r-efi-5.3.0 69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f https://static.crates.io/crates/r-efi/r-efi-5.3.0.crate stdcrate
+file crate-r-efi-alloc-2.1.0 dc2f58ef3ca9bb0f9c44d9aa8537601bcd3df94cc9314a40178cadf7d4466354 https://static.crates.io/crates/r-efi-alloc/r-efi-alloc-2.1.0.crate stdcrate
+file crate-rand-0.9.2 6db2770f06117d490610c7488547d543617b21bfa07796d7a12f6f1bd53850d1 https://static.crates.io/crates/rand/rand-0.9.2.crate stdcrate
+file crate-rand_core-0.9.3 99d9a13982dcf210057a8a78572b2217b667c3beacbf3a0d8b454f6f82837d38 https://static.crates.io/crates/rand_core/rand_core-0.9.3.crate stdcrate
+file crate-rand_xorshift-0.4.0 513962919efc330f829edb2535844d1b912b0fbe2ca165d613e4e8788bb05a5a https://static.crates.io/crates/rand_xorshift/rand_xorshift-0.4.0.crate stdcrate
+file crate-rustc-demangle-0.1.26 56f7d92ca342cea22a06f2121d944b4fd82af56988c270852495420f961d4ace https://static.crates.io/crates/rustc-demangle/rustc-demangle-0.1.26.crate stdcrate
+file crate-rustc-literal-escaper-0.0.7 8be87abb9e40db7466e0681dc8ecd9dcfd40360cb10b4c8fe24a7c4c3669b198 https://static.crates.io/crates/rustc-literal-escaper/rustc-literal-escaper-0.0.7.crate stdcrate
+file crate-shlex-1.3.0 0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64 https://static.crates.io/crates/shlex/shlex-1.3.0.crate stdcrate
+file crate-unwinding-0.2.8 60612c845ef41699f39dc8c5391f252942c0a88b7d15da672eff0d14101bbd6d https://static.crates.io/crates/unwinding/unwinding-0.2.8.crate stdcrate
+file crate-vex-sdk-0.27.1 79e5fe15afde1305478b35e2cb717fff59f485428534cf49cfdbfa4723379bf6 https://static.crates.io/crates/vex-sdk/vex-sdk-0.27.1.crate stdcrate
+file crate-wasi-0.11.1+wasi-snapshot-preview1 ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b https://static.crates.io/crates/wasi/wasi-0.11.1+wasi-snapshot-preview1.crate stdcrate
+file crate-wasi-0.14.4+wasi-0.2.4 88a5f4a424faf49c3c2c344f166f0662341d470ea185e939657aaff130f0ec4a https://static.crates.io/crates/wasi/wasi-0.14.4+wasi-0.2.4.crate stdcrate
+file crate-windows-link-0.2.1 f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5 https://static.crates.io/crates/windows-link/windows-link-0.2.1.crate stdcrate
+file crate-windows-sys-0.60.2 f2f500e4d28234f72040990ec9d39e3a6b950f9f22d3dba18416c35882612bcb https://static.crates.io/crates/windows-sys/windows-sys-0.60.2.crate stdcrate
+file crate-windows-targets-0.53.5 4945f9f551b88e0d65f3db0bc25c33b8acea4d9e41163edf90dcd0b19f9069f3 https://static.crates.io/crates/windows-targets/windows-targets-0.53.5.crate stdcrate
+file crate-windows_aarch64_gnullvm-0.53.1 a9d8416fa8b42f5c947f8482c43e7d89e73a173cead56d044f6a56104a6d1b53 https://static.crates.io/crates/windows_aarch64_gnullvm/windows_aarch64_gnullvm-0.53.1.crate stdcrate
+file crate-windows_aarch64_msvc-0.53.1 b9d782e804c2f632e395708e99a94275910eb9100b2114651e04744e9b125006 https://static.crates.io/crates/windows_aarch64_msvc/windows_aarch64_msvc-0.53.1.crate stdcrate
+file crate-windows_i686_gnu-0.53.1 960e6da069d81e09becb0ca57a65220ddff016ff2d6af6a223cf372a506593a3 https://static.crates.io/crates/windows_i686_gnu/windows_i686_gnu-0.53.1.crate stdcrate
+file crate-windows_i686_gnullvm-0.53.1 fa7359d10048f68ab8b09fa71c3daccfb0e9b559aed648a8f95469c27057180c https://static.crates.io/crates/windows_i686_gnullvm/windows_i686_gnullvm-0.53.1.crate stdcrate
+file crate-windows_i686_msvc-0.53.1 1e7ac75179f18232fe9c285163565a57ef8d3c89254a30685b57d83a38d326c2 https://static.crates.io/crates/windows_i686_msvc/windows_i686_msvc-0.53.1.crate stdcrate
+file crate-windows_x86_64_gnu-0.53.1 9c3842cdd74a865a8066ab39c8a7a473c0778a3f29370b5fd6b4b9aa7df4a499 https://static.crates.io/crates/windows_x86_64_gnu/windows_x86_64_gnu-0.53.1.crate stdcrate
+file crate-windows_x86_64_gnullvm-0.53.1 0ffa179e2d07eee8ad8f57493436566c7cc30ac536a3379fdf008f47f6bb7ae1 https://static.crates.io/crates/windows_x86_64_gnullvm/windows_x86_64_gnullvm-0.53.1.crate stdcrate
+file crate-windows_x86_64_msvc-0.53.1 d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650 https://static.crates.io/crates/windows_x86_64_msvc/windows_x86_64_msvc-0.53.1.crate stdcrate
+file crate-wit-bindgen-0.45.1 5c573471f125075647d03df72e026074b7203790d41351cd6edc96f46bcccd36 https://static.crates.io/crates/wit-bindgen/wit-bindgen-0.45.1.crate stdcrate

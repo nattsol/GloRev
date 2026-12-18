@@ -1,0 +1,273 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Build for a macOS deployment target below 10.15
+
+What: Lets the tree configure, compile and link for an old macOS target.
+  Adds the MOZ_LEGACY_MACOS define and config value (set when the
+  deployment target is below 10.12; later patches use it to pick older code
+  paths), the --with-macos-private-frameworks option (default: the SDK's
+  PrivateFrameworks folder), passes the target to gyp (WebRTC), sets the
+  app's LSMinimumSystemVersion to 10.7, turns the unguarded-availability
+  error into a warning, and
+  rewrites libxul's framework list: Metal and MediaPlayer weak-linked,
+  Touch Bar classes allowed undefined, CoreUI and CoreSymbolication
+  (private frameworks) linked.
+Why: Mozilla requires macOS 10.15. Without this the build refuses a lower
+  MACOSX_DEPLOYMENT_TARGET in places, links frameworks that do not exist
+  before 10.11 (Metal) or 10.12.2 (MediaPlayer) as hard dependencies, and
+  fails on availability errors that later patches guard at run time.
+  CoreUI is needed by native-aqua-theme-coreui.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+  Needed for every old-macOS build. The LSMinimumSystemVersion value is
+  replaced by ours minimum-macos-follows-deployment-target so it
+  follows the real deployment target.
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  Mozilla raised its minimum in bug 1634765 (Firefox 79, macOS 10.12) and
+  bug 1840752 (Firefox 117, macOS 10.15). Not carried from the same Momiji
+  hunks: the ld-classic linker option (excluded/0007).
+Security: Low. The availability error becomes a warning, so a call to an
+  API missing on the running OS is no longer a build error; every such call
+  in the series is meant to be guarded at run time, and the static symbol
+  check (tests/static) is what catches an unguarded one. CoreSymbolication is
+  linked but no code in the tree calls it.
+Test: configure and build with MACOSX_DEPLOYMENT_TARGET=10.9 or 10.10; the
+  built XUL shows Metal and MediaPlayer as weak (LC_LOAD_WEAK_DYLIB) and
+  CoreUI as a normal load command; the app starts on 10.10. The macOS SDK
+  Mozilla pins (26.5) ships CoreUI.tbd and CoreSymbolication.tbd in its
+  PrivateFrameworks folder, so a cross build needs nothing extra.
+Format: the .cargo-checksum.json changes are git binary diffs (tools/patch.gitattributes:
+  machine-made sha256 lists that secret scanners mistake for keys; cargo checks
+  them against the crate files at build time). Apply with git apply.
+---
+ browser/app/macbuild/Contents/Info.plist.in |  2 +-
+ build/gyp.mozbuild                          |  4 +-
+ build/moz.configure/toolchain.configure     | 39 ++++++++++++
+ build/moz.configure/warnings.configure      |  2 +-
+ build/mozconfig.no-compile                  |  1 +
+ toolkit/library/moz.build                   | 65 +++++++++++++-------
+ 6 files changed, 88 insertions(+), 25 deletions(-)
+
+diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/Contents/Info.plist.in
+index 8f7d397f334a6aec4aae649f8d938694c4465e3f..c82684f16b106e6a4e6eb1b5b5d9991719320691 100644
+--- a/browser/app/macbuild/Contents/Info.plist.in
++++ b/browser/app/macbuild/Contents/Info.plist.in
+@@ -255,7 +255,7 @@
+ 	<key>LSFileQuarantineEnabled</key>
+ 	<true/>
+ 	<key>LSMinimumSystemVersion</key>
+-	<string>10.15.0</string>
++	<string>10.7.0</string>
+   <key>NSSupportsAutomaticGraphicsSwitching</key>
+   <true/>
+   <key>NSRequiresAquaSystemAppearance</key>
+diff --git a/build/gyp.mozbuild b/build/gyp.mozbuild
+index cd71ae9f966bcbb5f37a3e6d64ac4c4b220dae71..7172341c97db15539bdf35efea714a29e9c48b1a 100644
+--- a/build/gyp.mozbuild
++++ b/build/gyp.mozbuild
+@@ -16,8 +16,8 @@ gyp_vars.update({
+     ),
+     "build_with_mozilla": 1,
+     "build_with_chromium": 0,
+-    "mac_sdk_min": "10.15",
+-    "mac_deployment_target": "10.15",
++    "mac_sdk_min": "10.7",
++    "mac_deployment_target": "10.7",
+     "use_official_google_api_keys": 0,
+     "have_clock_monotonic": 1 if CONFIG["HAVE_CLOCK_MONOTONIC"] else 0,
+     "have_ethtool_cmd_speed_hi": (
+diff --git a/build/moz.configure/toolchain.configure b/build/moz.configure/toolchain.configure
+index 793924355917c7ca4319f9ac3ff35948aa174655..6c6040abec67a352ef549e839ad9e41220c1529c 100644
+--- a/build/moz.configure/toolchain.configure
++++ b/build/moz.configure/toolchain.configure
+@@ -213,6 +213,15 @@ with only_when(target_is_osx):
+     def macos_target(value, _):
+         return value[0]
+ 
++    @depends(macos_target)
++    def legacy_macos_target(value):
++        version = tuple(int(component) for component in value.split("."))
++        if version < (10, 12):
++            return True
++
++    set_config("MOZ_LEGACY_MACOS", legacy_macos_target)
++    set_define("MOZ_LEGACY_MACOS", legacy_macos_target)
++
+ 
+ @imports("plistlib")
+ @imports(_from="__builtin__", _import="open")
+@@ -318,6 +327,36 @@ with only_when(host_is_osx | target_is_osx):
+     set_config("MACOS_SDK_DIR", macos_sdk)
+ 
+ 
++with only_when(target_is_osx):
++    with only_when(cross_compiling):
++        option(
++            "--with-macos-private-frameworks",
++            env="MACOS_PRIVATE_FRAMEWORKS_DIR",
++            nargs=1,
++            help="Location of private frameworks to use",
++        )
++
++        @depends_if("--with-macos-private-frameworks")
++        @imports(_from="os.path", _import="isdir")
++        def macos_private_frameworks(value):
++            if value and not isdir(value[0]):
++                die(
++                    "PrivateFrameworks not found not found in %s. When using "
++                    "--with-macos-private-frameworks, you must specify a valid "
++                    "directory",
++                    value[0],
++                )
++            return value[0]
++
++    @depends(macos_private_frameworks, macos_sdk)
++    def macos_private_frameworks(value, sdk):
++        if value:
++            return value
++        return os.path.join(sdk or "/", "System/Library/PrivateFrameworks")
++
++    set_config("MACOS_PRIVATE_FRAMEWORKS_DIR", macos_private_frameworks)
++
++
+ with only_when(target_is_ios):
+     # iOS deployment target version
+     # ==============================================================
+diff --git a/build/moz.configure/warnings.configure b/build/moz.configure/warnings.configure
+index d6d4155abbf2d7ba0f507a7b19305e907dd576a8..5953eb83dd46bc1638f523ff2b52b4ec1b1ca6e2 100644
+--- a/build/moz.configure/warnings.configure
++++ b/build/moz.configure/warnings.configure
+@@ -320,7 +320,7 @@ check_and_add_warning(
+ 
+ # Warn if APIs are used without available() checks on macOS.
+ check_and_add_warning(
+-    "-Werror=unguarded-availability-new", when=target_is_osx, min_clang_version="5.0.0"
++    "-Wno-error=unguarded-availability-new", when=target_is_osx, min_clang_version="5.0.0"
+ )
+ 
+ # clang 17 warns about builtins being redefined and... well, we do that in
+diff --git a/build/mozconfig.no-compile b/build/mozconfig.no-compile
+index 396717743c50963dade0e4c3f244752c0d21e5db..d34e9214039e9b97ce99bb31e1edfb5d25730471 100644
+--- a/build/mozconfig.no-compile
++++ b/build/mozconfig.no-compile
+@@ -25,6 +25,7 @@ unset TOOLCHAIN_PREFIX
+ unset BINDGEN_CFLAGS
+ unset ENABLE_CLANG_PLUGIN
+ unset MACOS_SDK_DIR
++unset MACOS_PRIVATE_FRAMEWORKS_DIR
+ unset WINSYSROOT
+ unset MOZ_LTO
+ 
+diff --git a/toolkit/library/moz.build b/toolkit/library/moz.build
+index 377b348dfd1b579f2d4c31b9187b353e59254afb..9782170ca6a7588ea39d21f2b2cdbaec5393a26f 100644
+--- a/toolkit/library/moz.build
++++ b/toolkit/library/moz.build
+@@ -90,7 +90,16 @@ def Libxul(name, output_category=None):
+ 
+     OS_LIBS += CONFIG["LIBATOMIC_LIBS"]
+ 
++    # TouchBar-related classes are only available in the 10.12.2 SDK and later.
++    # We need to weak link these classes until we've upgraded our SDK to at
++    # least 10.12.2.
++    # We're also linking against libresolv to solve bug 1367932.
+     if CONFIG["OS_ARCH"] == "Darwin":
++        LDFLAGS += ["-Wl,-U,_OBJC_CLASS_$_NSTouchBar"]
++        LDFLAGS += ["-Wl,-U,_OBJC_CLASS_$_NSSharingServicePickerTouchBarItem"]
++        LDFLAGS += ["-Wl,-U,_OBJC_METACLASS_$_NSTouchBar"]
++        LDFLAGS += ["-Wl,-U,_OBJC_CLASS_$_NSCustomTouchBarItem"]
++        LDFLAGS += ["-Wl,-U,_OBJC_CLASS_$_NSPopoverTouchBarItem"]
+         LDFLAGS += ["-lresolv"]
+         LDFLAGS += ["-Wl,-rpath,@executable_path/../Frameworks/ChannelPrefs.framework"]
+ 
+@@ -204,36 +213,34 @@ if CONFIG["MOZ_WEBRTC"]:
+             "wininet",
+         ]
+ 
+-if CONFIG["OS_ARCH"] == "Darwin":
++if CONFIG["MOZ_WIDGET_TOOLKIT"] == "cocoa":
+     OS_LIBS += [
+-        "-framework AudioToolbox",
+-        "-framework AVFoundation",
+-        "-framework CoreFoundation",
+-        "-framework CoreMedia",
+-        "-framework CoreVideo",
++        "-framework Accessibility",
+         "-framework Foundation",
+-        "-framework MediaPlayer",
+-        "-framework Metal",
++        "-framework CoreFoundation",
++        "-framework CoreLocation",
+         "-framework QuartzCore",
+-        "-framework Security",
+-    ]
+-
+-if CONFIG["MOZ_WIDGET_TOOLKIT"] == "cocoa":
+-    OS_LIBS += [
+-        "-framework AddressBook",
+-        "-framework AppKit",
+-        "-framework ApplicationServices",
+-        "-framework AudioUnit",
+         "-framework Carbon",
+         "-framework CoreAudio",
+-        "-framework CoreLocation",
+-        "-framework CoreMIDI",
+-        "-framework CoreServices",
+-        "-framework IOKit",
++        "-framework CoreVideo",
++        "-framework AudioToolbox",
++        "-framework AudioUnit",
++        "-framework AddressBook",
+         "-framework OpenGL",
++        "-framework Security",
+         "-framework ServiceManagement",
++        "-framework CoreServices",
++        "-framework ApplicationServices",
++        "-framework AppKit",
++        "-framework CoreMIDI",
+         "-framework SystemConfiguration",
++        "-framework AVFoundation",
++        "-framework CoreMedia",
++        "-framework IOKit",
+         "-weak_framework ScreenCaptureKit",
++        "-F%s" % CONFIG["MACOS_PRIVATE_FRAMEWORKS_DIR"],
++        "-framework CoreUI",
++        "-framework CoreSymbolication",
+         "cups",
+     ]
+     USE_LIBS += [
+@@ -242,9 +249,17 @@ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "cocoa":
+ 
+ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "uikit":
+     OS_LIBS += [
++        "-framework Foundation",
++        "-framework CoreFoundation",
+         "-framework CoreGraphics",
+         "-framework CoreText",
++        "-framework AVFoundation",
++        "-framework AudioToolbox",
++        "-framework CoreMedia",
++        "-framework CoreVideo",
+         "-framework OpenGLES",
++        "-framework QuartzCore",
++        "-framework Security",
+     ]
+ 
+ if CONFIG["MOZ_WMF"]:
+@@ -335,6 +350,14 @@ if CONFIG["OS_ARCH"] == "FreeBSD":
+         "util",
+     ]
+ 
++if CONFIG["OS_ARCH"] == "Darwin":
++    OS_LIBS += [
++        # Link to Metal as required by the Metal gfx-hal backend
++        "-weak_framework Metal",
++        "-weak_framework MediaPlayer",
++    ]
++
++
+ if CONFIG["OS_ARCH"] == "WINNT":
+     OS_LIBS += [
+         "shell32",

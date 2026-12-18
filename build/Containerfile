@@ -1,0 +1,21 @@
+# Build environment for omb. The build itself uses only toolchains from the lock file; this image supplies the plumbing
+# around them (python3 for mach, make, patch, gpg, xz, zstd, zip). It mirrors the base Mozilla uses for its own build
+# images in this release, with the packages of Mozilla's debian-base and debian-build images that a cross build of the
+# browser uses (taskcluster/kinds/docker-image/kind.yml: debian12-raw, BASE_IMAGE debian:bookworm-20261104,
+# SNAPSHOT 20261104T203743Z), so every package version is fixed by the snapshot date. apt checks Debian's signatures on
+# every package index, so plain http is enough for integrity.
+ARG BASE_IMAGE=debian@sha256:268fb24c39bca92d326dd83ea3abebe4a3f7751c804ffef23bb6d857dd343ff8
+FROM ${BASE_IMAGE}
+ARG SNAPSHOT=20261104T203743Z
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC
+RUN set -eux; \
+    rm -f /etc/apt/sources.list.d/*; \
+    printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm-updates main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
+      "$SNAPSHOT" "$SNAPSHOT" "$SNAPSHOT" > /etc/apt/sources.list; \
+    printf 'Acquire::Retries "5";\nAPT::Install-Recommends "false";\nAPT::Get::Assume-Yes "true";\n' > /etc/apt/apt.conf.d/90omb; \
+    apt-get update; \
+    apt-get install \
+      bash bzip2 ca-certificates coreutils cpio curl file findutils gawk git gnupg gpgv make patch perl procps \
+      python3 python3-psutil python3-venv python3-zstandard rsync time unzip xz-utils zip zstd; \
+    apt-get clean; rm -rf /var/lib/apt/lists/*; \
+    dpkg-query -W -f '${Package}=${Version}\n' | sort > /etc/omb-packages.txt

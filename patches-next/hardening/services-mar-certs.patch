@@ -1,0 +1,77 @@
+Subject: [hardening] The project's update-signing certificates
+
+What: Adds update_primary.pem and update_secondary.pem, the public certificates
+  of the project's update-signing keys, which services-mar-certs-pem.patch
+  compiles into the updater. Written by update/make-mar-keys.sh.
+Why an old macOS needs it: it does not; see services-mar-certs-pem.patch.
+OS versions: all.
+Origin: ours.
+Security-relevant: yes. Only update files signed by one of these two keys install.
+How to tell it works: see services-mar-certs-pem.patch.
+---
+diff --git a/toolkit/mozapps/update/updater/update_primary.pem b/toolkit/mozapps/update/updater/update_primary.pem
+new file mode 100644
+--- /dev/null
++++ b/toolkit/mozapps/update/updater/update_primary.pem
+@@ -0,0 +1,28 @@
++-----BEGIN CERTIFICATE-----
++MIIE1TCCAr2gAwIBAgIFAMxd2lwwDQYJKoZIhvcNAQEMBQAwKzEpMCcGA1UEAxMg
++TmF0dHNvbCB1cGRhdGUgc2lnbmluZyAocHJpbWFyeSkwIBcNMjYxMjE4MjEwMjIw
++WhgPMjEyNjEyMTgyMTAyMjBaMCsxKTAnBgNVBAMTIE5hdHRzb2wgdXBkYXRlIHNp
++Z25pbmcgKHByaW1hcnkpMIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA
++2VSx38JVUiXYNaRgacEEfoRfoz6qMRZPvN2XatjW6fdJBtsDhiAw3I++RuWg7ayO
++Kz385YG3qOaNaxYJWtAz3kdTVd4fSoHkHbSQAfpZaRdPYT1H6B+6k9tgbbC+UXUU
++CZydfuc6MoRQgaBn0hRJzBRYcTMIEUHsyGZ/24cuvnlVa7ifxxydqY53xPJggDIz
++3UAFfpLs72zLoWUPwYa9kVOacuj6dviLpKPL91Vhh/wkWnu3EAEoLphOHuj+BfKy
+++KghOy9QALAaS871+jeAX9xGATdZh/tnlL7lxzQdkB5FxulekAjKuo0l9/X3OQfS
++JZzl+cCjiUbwxADSmYy+CDBS0GBM73EavVMzQJq4ZVWTlJUotmxuqa7rxKOd8zeI
++4jytshiF19hBoSk9WjOtZoq6IgXLNlWOEfs+xRmxkUaQSoXs3MDdG9z8Ju0uPHpY
++4cX3MP5KVglml9+lmhxUgDqU4A7X99teQYVkb8sPvy8TvUpSo6Rh/YA+RVj81L5l
++nxomobfokNb98Zvi97fL/oqe4HRQe3EiMylRNQ8tVsD0c8LahfNlCdL0mYSLpWUW
++U1xmRfIgMlqIV7W6Q2Qlq/ViI6MpYUrqONWxuFXle+F+xQvd5GVwQ3cOSK6NQvDY
++p06PWGddxHF/eFcE+lZ5aFiYt/HBFX9lA4ZiwhOvIfUCAwEAATANBgkqhkiG9w0B
++AQwFAAOCAgEAUv+1bQiOdNKx5aQdtvwA6ax21ELFH5xxIzUsYqx8sVGrt2t5gq0A
++WVEqETKTOcIWOFOhB10OAPyUiNIlY871+tJtNCwjsBNjbhk8tMhulfFPxI3YA1ii
++wjr/blocuvF/n3/ZNEsIv4OCisAIX4qXPE6/rVixsUa1rjA1sLedNMCHmGfMdlxD
++gHMJ1N+Dq569EV8DCcCsamm54U/7/tnLshDI8GbqnNKfC/FK8VX3VYtuZ4+xSj9I
++qsagIZoiQZ38p2LcTzsnCzfBCunk4+Y0t5EG3DJ89O19QbymxA6hQIhdxiA8kH05
++AhSXVTIMGHpfJLhIs5lVnTiggEQEhrXhVH68Hvi53GUXl2DGfUsszVPuyCLTqfdN
++IaZILr72uhNiCHmVhKlojelFCBKVbvMuXJY4TJCBAhI++3Zu3dZViWCOPGZe3hdW
++48YrqbRhQ8xCUjWHyZA1Pn6/IdtGKoSSUGaQVbBUFQMGc81uiZXS1bpA2/FZ3Kyn
++MWhqaHKrCHOcmbylYrv/eLsOTM5dq+wpMRJhGv/oScbZzCxo7kKB005NUuUSGZZl
++fotl54Xe4bQ6djmGfr7JArvUn0GeLZ92uhRc6oasa/+9IdILf3gTVYohBiPE1SSf
++Kbq4iQTByhp2FdamFkGZLD2Pu2wPGDRXyH8uvjyNDCCcqlcsHK6I9Vw=
++-----END CERTIFICATE-----
+diff --git a/toolkit/mozapps/update/updater/update_secondary.pem b/toolkit/mozapps/update/updater/update_secondary.pem
+new file mode 100644
+--- /dev/null
++++ b/toolkit/mozapps/update/updater/update_secondary.pem
+@@ -0,0 +1,28 @@
++-----BEGIN CERTIFICATE-----
++MIIE2TCCAsGgAwIBAgIFAMxd2mEwDQYJKoZIhvcNAQEMBQAwLTErMCkGA1UEAxMi
++TmF0dHNvbCB1cGRhdGUgc2lnbmluZyAoc2Vjb25kYXJ5KTAgFw0yNjEyMTgyMTAy
++MjRaGA8yMTI2MTIxODIxMDIyNFowLTErMCkGA1UEAxMiTmF0dHNvbCB1cGRhdGUg
++c2lnbmluZyAoc2Vjb25kYXJ5KTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoC
++ggIBAK2qNAzay1mn4V9OU0kV7KfWvk29zNUbswaVOzs+7ZHmLux05zmimnFMNkwx
++/pInSKdNqm0dfzWF40ROTJlMXDA9QIuIuvibNXmUme3/Z1k57TFln4ikgA2HHd6x
++5I7SZgh1VPesyB/SqvCIRVrsg8sMGvfjUkOn0GAhzayjLgFSxKCb27X8TEhBpyv9
++uRx5vojyFT0DsP4IbabigjJb7Sit+Dh0ne7KDNeTy7xQzo8kVZr3YFprsLHYVIvC
++HlyQy7P4JeA4rKwGlATMyd7wpyCmXTngAn90Naszr7TKaJcawvMsQLQYizgQPAEX
++LbloGiiB/JdZ7ku1LJvew4YVLzdn73XYe4GPv1yh700hW3RYUcJkGTDCGl2vJ+dt
++TYL/MmzVRK9vyFv50hs57GiYoWjJOu4r0YAy9ZD3Hi1dHFPXCvGTxUgUQ5xuyTzE
++G14JPC1/YwJ461Ciddq21u4/5btY7+viXvaQOiGeyP6ssM5DjKS5qrrJ84lG+6o4
++2CtVnKhhG3rZ8vjcpH5d2wPR9bsMavvp9NlB9DWmjxX6wfwOxswuESRYGUIXumAC
++QpGo3jrq9nA1ArCOA0yOklStG+PTGrrhRdntutM8r6XGaejf4NNCQD7Fj0ZyfKEM
++i6ITGc6kB5EToUBT6nRzvMsEqS1/3Gwn59prkM4/eOePfi+7AgMBAAEwDQYJKoZI
++hvcNAQEMBQADggIBAAdwheoWKrrMq9aIZv0xlzxgRrOj6ilsWs3RpZNvtUKoCTqL
++sBA/x9uAEw/g48lRS4UTJsZlnmcZGk2eEXzeHzOu4Lz6KeoKDWEWRQx8w8On3byv
++P0lWelJjLLtC/ZWics55bAAX0I9m5Jou5Kb/FNdXCvA3Fy4uTgjAC7uYCUDOgPi5
++/kTK/KsROvQuKO05Tv4LUNndiHbj3xqSe9IbVkvPNSLkM5sP85cCOPEWpmTQpu+x
++X/1p0yvANxOBAocvejyQLMLytKuNGQ1MfeYyEu51Xag9zx7te3ekpf0tmYbZGRCy
++HeaXQqcKRtQllzUvGTI8Ij7E3pmOXi5chHXUVlLB+xjsMY8Yhbn73rfMqfbtk74l
++jxBC5YHA/J9199/QAS4TM9U4O8xiuQs/2VH6U5PZAbo3pdnjWidHFUZy1ST35NBy
++1ZV+SpooxA0VFaySBlrsI8C1/P9Tk7EqddWJxQMEz1akXaU9LRJonI7luk2w4tnO
++nKYO5JhCmr7P1MxowyZwOj9txbZSYCHbtKo2dHYxYqSMqmpXphAdacNdpmKgq5A0
++Jaw0yD1jgwvbO6IjRrqUqG7o5Zr/2H3+Rljzg2TFFcqvD7ijoLEqPuSco4La5Ye7
++fk1Jk/YLtha1dZV160wy+TLwA6xxCyHf7BV+CnaCPCvHyy5gP66GKCchqznl
++-----END CERTIFICATE-----

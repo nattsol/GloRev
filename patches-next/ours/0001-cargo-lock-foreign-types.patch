@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Cargo.lock: record the dependencies the compat patches add
+ (foreign-types, whatsys)
+
+What: Adds "foreign-types" to wr_glyph_rasterizer's dependency list and
+  "whatsys" to osclientcerts's dependency list in Cargo.lock.
+Why: compat fonts-variable-instancing-before-10.13 adds `foreign-types = "0.5"` to wr_glyph_rasterizer's
+  Cargo.toml without the matching Cargo.lock line, as Momiji's tree does.
+  Momiji copes by running cargo with --offline, which rewrites Cargo.lock
+  during the build. We keep Mozilla's --frozen (a build never edits its
+  own lock file), so the lock file must be complete. The line is the one
+  in the font patch's original form (GitHub user HoboChen, Momiji pull request
+  #55). compat osclientcerts-old-security-apis adds `whatsys` to
+  osclientcerts's Cargo.toml the same way (found by the build:
+  `cargo metadata --offline` on the patched tree asks for exactly these two
+  lines). foreign-types 0.5.0 and whatsys are already vendored in
+  third_party/rust.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+  Build need on every target.
+Origin: ours.
+Security: None. Keeps cargo's lock-file check strict.
+Test: the build's cargo and cbindgen steps run with --frozen and do not
+  report "the lock file needs to be updated".
+---
+ Cargo.lock | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 833d742a341cc6d19a4cde5c9581ebf1f669d0f7..dd32d6d846b10af6c780dea7433895b4ff07ff15 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -5954,6 +5954,7 @@ dependencies = [
+  "pkcs11-bindings",
+  "rsclientcerts",
+  "rsclientcerts-util",
++ "whatsys",
+  "winapi",
+  "xpcom",
+ ]
+@@ -9444,6 +9445,7 @@ dependencies = [
+  "dwrote",
+  "euclid",
+  "firefox-on-glean",
++ "foreign-types",
+  "freetype",
+  "glean",
+  "lazy_static",

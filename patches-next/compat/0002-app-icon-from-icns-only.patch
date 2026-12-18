@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Take the app icon from the .icns file only
+
+What: Stops copying Assets.car into the app bundle and drops
+  CFBundleIconName from Info.plist, so the icon comes from the branding's
+  firefox.icns (CFBundleIconFile).
+Why: Assets.car is an Xcode asset catalog, made with Apple's actool, which
+  only runs on a Mac. Our branding is generated on linux and ships .icns
+  files. macOS before 10.13 never reads asset-catalog app icons, so nothing
+  is lost there; 10.13 and 10.14 fall back to the .icns.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+  Not an OS fix: a branding build need on every target.
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  Mozilla added Assets.car for its newer icon set (bug not identified).
+Security: None.
+Test: the packaged app has no Contents/Resources/Assets.car, Finder and the
+  Dock show the branding icon on 10.10.
+---
+ browser/app/Makefile.in                     | 1 -
+ browser/app/macbuild/Contents/Info.plist.in | 2 --
+ browser/installer/package-manifest.in       | 1 -
+ 3 files changed, 4 deletions(-)
+
+diff --git a/browser/app/Makefile.in b/browser/app/Makefile.in
+index f5b060bd7ce70321781fc8272d49765ee73dc1e5..06d34897477041b40b14cb82e1108b7092f4eaed 100644
+--- a/browser/app/Makefile.in
++++ b/browser/app/Makefile.in
+@@ -84,7 +84,6 @@ tools repackage:: $(DIST)/bin/$(MOZ_APP_NAME) $(objdir)/macbuild/Contents/MacOS-
+ 	rsync -aL $(DIST)/bin/$(MOZ_APP_NAME) '$(dist_dest)/Contents/MacOS'
+ 	cp -RL $(topsrcdir)/$(MOZ_BRANDING_DIRECTORY)/firefox.icns '$(dist_dest)/Contents/Resources/firefox.icns'
+ 	cp -RL $(topsrcdir)/$(MOZ_BRANDING_DIRECTORY)/document.icns '$(dist_dest)/Contents/Resources/document.icns'
+-	cp -RL $(topsrcdir)/$(MOZ_BRANDING_DIRECTORY)/Assets.car '$(dist_dest)/Contents/Resources/Assets.car'
+ 	$(MKDIR) -p '$(dist_dest)/Contents/Library/LaunchServices'
+ ifdef MOZ_UPDATER
+ 	cp -f '$(dist_dest)/Contents/MacOS/updater.app/Contents/MacOS/org.mozilla.updater' '$(dist_dest)/Contents/Library/LaunchServices'
+diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/Contents/Info.plist.in
+index c82684f16b106e6a4e6eb1b5b5d9991719320691..600869961933bac34ccacfbe00d0e8a97faa229e 100644
+--- a/browser/app/macbuild/Contents/Info.plist.in
++++ b/browser/app/macbuild/Contents/Info.plist.in
+@@ -190,8 +190,6 @@
+ 	<string>@MAC_APP_NAME@ @APP_VERSION@</string>
+ 	<key>CFBundleIconFile</key>
+ 	<string>firefox.icns</string>
+-	<key>CFBundleIconName</key>
+-	<string>AppIcon</string>
+ 	<key>CFBundleIdentifier</key>
+ 	<string>@MOZ_MACBUNDLE_ID@</string>
+ 	<key>CFBundleInfoDictionaryVersion</key>
+diff --git a/browser/installer/package-manifest.in b/browser/installer/package-manifest.in
+index 5936f8a8d9bd6d57bd0eca31bc32c53eb8c28dcb..a8828834cf42f5e86d40d49a69ddd0311bccf6e4 100644
+--- a/browser/installer/package-manifest.in
++++ b/browser/installer/package-manifest.in
+@@ -42,7 +42,6 @@
+ @APPNAME@/Contents/PkgInfo
+ @RESPATH@/firefox.icns
+ @RESPATH@/document.icns
+-@RESPATH@/Assets.car
+ @RESPATH@/@LPROJ_ROOT@.lproj/*
+ #endif
+ 

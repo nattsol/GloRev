@@ -1,0 +1,33 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="22" height="22"><svg x="2.56667" y="2.27333" width="16.8667" height="16.8667" viewBox="0 0 32 32" preserveAspectRatio="xMidYMid meet" overflow="visible"><g >
+  <defs>
+    <clipPath id="n80-face">
+      <path d="M13.5 4q2.5-2.5 5 0L28 13.5q2.5 2.5 0 5l-9.5 9q-2.5 2.5-5 0L4 18.5q-2.5-2.5 0-5Z"/>
+    </clipPath>
+    <linearGradient id="n80-gold" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#FFE85F"/>
+      <stop offset="1" stop-color="#FFBD0A"/>
+    </linearGradient>
+    <linearGradient id="n80-ember" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#FF511A"/>
+      <stop offset="1" stop-color="#D91C09"/>
+    </linearGradient>
+    <linearGradient id="n80-fold" x1="0" y1=".7" x2="1" y2=".3">
+      <stop stop-color="#2F619A"/>
+      <stop offset=".35" stop-color="#518CC2"/>
+      <stop offset="1" stop-color="#0A1F4A"/>
+    </linearGradient>
+  </defs>
+  <path d="M13.5 4q2.5-2.5 5 0L28 13.5q3.5 3.5 0 6.5l-9.5 9q-2.5 2.5-5 0L4 20q-3.5-3 0-6.5Z" fill="#B32209"/>
+  <g clip-path="url(#n80-face)">
+    <path d="M0 0h32v32H0Z" fill="#FF9508"/>
+    <path d="M0 0h17.5L16 17 0 12Z" fill="url(#n80-gold)"/>
+    <path d="M17.5 0H32v17L16 18Z" fill="#FFB719"/>
+    <path d="M0 17h19l-3.5 15H0Z" fill="#FF7B10"/>
+    <path d="M16 17h16v15H14.5Z" fill="url(#n80-ember)"/>
+    <path d="M0 20q8-4 13.5-3 3 .5 5.5-1.5 2-1.5 6-2 4-.5 7-3v7q-3 2-9 2-3 0-7.5 1.5Q6 23 0 26Z" fill="#0A1F4A"/>
+    <path d="M12.5 22q2.5-1 4.5-4 2.5-4 8-4.5 4-.5 7-3v7q-3 2-9 2-3 0-7.5 1.5Z" fill="url(#n80-fold)"/>
+  </g>
+</g></svg></svg>

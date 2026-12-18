@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [hardening] Normandy and the health report compiled out
+
+What: browser/moz.configure implies MOZ_SERVICES_HEALTHREPORT and MOZ_NORMANDY
+  off instead of on. With telemetry reporting and the crash reporter already
+  off, MOZ_DATA_REPORTING is then off too (toolkit/moz.configure,
+  data_reporting). Every use of the three is behind an #ifdef or an
+  AppConstants check: Normandy's start-up hook and about:studies are not
+  registered, about:support drops its Normandy sections, the
+  datareporting.* default preferences and the data-submission notice are not
+  built, and the "Firefox Data Collection and Use" checkboxes in Settings,
+  which did nothing in our build (upload is compiled out), are not shown.
+  app.shield.optoutstudies.enabled defaults to false. Downgrade protection
+  (MOZ_BLOCK_PROFILE_DOWNGRADE) stays on.
+Why an old macOS needs it: it does not. docs/SERVICES.md says Normandy,
+  studies and the health report are off; with them compiled in, only
+  preferences kept them off.
+OS versions: all.
+Origin: ours. Momiji turns the same two off together with downgrade
+  protection (excluded/0003-healthreport-normandy-downgrade-off.patch).
+Security-relevant: yes. Mozilla can no longer change settings in installed
+  copies through Normandy, whatever the preferences say.
+How to tell it works: tests/services/check_services.py passes "telemetry
+  upload off (MOZ_TELEMETRY_REPORTING, MOZ_DATA_REPORTING)": AppConstants in
+  omni.ja has MOZ_NORMANDY false and MOZ_DATA_REPORTING false. about:studies
+  does not open.
+---
+diff --git a/browser/moz.configure b/browser/moz.configure
+index 455681ef90f002177449846ba67b3b065c5d8a9d..5a4d0820a0552a574f25270c53dfd725a60f3d66 100644
+--- a/browser/moz.configure
++++ b/browser/moz.configure
+@@ -3,11 +3,11 @@
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+ imply_option("MOZ_PLACES", True)
+-imply_option("MOZ_SERVICES_HEALTHREPORT", True)
++imply_option("MOZ_SERVICES_HEALTHREPORT", False)
+ imply_option("MOZ_SERVICES_SYNC", True)
+ imply_option("MOZ_DEDICATED_PROFILES", True)
+ imply_option("MOZ_BLOCK_PROFILE_DOWNGRADE", True)
+-imply_option("MOZ_NORMANDY", True)
++imply_option("MOZ_NORMANDY", False)
+ imply_option("MOZ_PROFILE_MIGRATOR", True)
+ 
+ 

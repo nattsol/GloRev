@@ -1,0 +1,6 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512"><svg x="0" y="0" width="512" height="512" viewBox="0 0 16 16" preserveAspectRatio="xMidYMid meet" overflow="visible"><g fill="context-fill" fill-opacity="context-fill-opacity">
+  <path d="M1.5 9Q.5 8 2 6.5l5-5q1-1 2 0l5 5Q12.5 7.5 10.5 7.5q-1 0-2 .5-1 .5-2.5.5-2.5-.5-4.5.5Zm1.5 1.5Q4.5 10 6 10q1.5.5 3-.5 1-.5 2.5-.5 2 0 3.5-1 .5 1-1 2.5L9 15q-1 1-2 0Z"/>
+</g></svg></svg>

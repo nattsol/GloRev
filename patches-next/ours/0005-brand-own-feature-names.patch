@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Branding: the browser's own features carry its name, not
+ Firefox's
+
+What: In toolkit's brandings.ftl, six terms that name features of the
+  browser itself (View, Home, Suggest, Screenshots, Translations,
+  Profiler) become "{ -brand-short-name } <feature>" instead of
+  "Firefox <feature>". Terms that name Mozilla's own services (Monitor,
+  Relay, VPN, Pocket and the rest) stay as they are.
+Why: Mozilla's trademark policy lets a rebuilt browser describe Mozilla
+  services by their names but not present its own features under the
+  Firefox mark (docs/TRADEMARK.md, section 2.1). The brand name comes from
+  brand/brand.conf through the branding's brand.ftl, so a rename needs no
+  change here.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+  Not an OS fix: branding, every target.
+Origin: ours (docs/TRADEMARK.md).
+Security: None.
+Test: Firefox View's tab and the screenshot context menu show the brand
+  name; tests/brand/brand_check.py reports no FAIL for these six terms.
+---
+ toolkit/locales/en-US/toolkit/branding/brandings.ftl | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/toolkit/locales/en-US/toolkit/branding/brandings.ftl b/toolkit/locales/en-US/toolkit/branding/brandings.ftl
+index 81027315b0a328acf047978bae21e3cc3acfc4b7..5a75a8062ed0c5de88722ec5da0990b8851a3f86 100644
+--- a/toolkit/locales/en-US/toolkit/branding/brandings.ftl
++++ b/toolkit/locales/en-US/toolkit/branding/brandings.ftl
+@@ -20,10 +20,10 @@
+ -mozmonitor-brand-name = Mozilla Monitor
+ -pocket-brand-name = Pocket
+ -send-brand-name = Firefox Send
+--screenshots-brand-name = Firefox Screenshots
++-screenshots-brand-name = { -brand-short-name } Screenshots
+ -mozilla-vpn-brand-name = Mozilla VPN
+--profiler-brand-name = Firefox Profiler
+--translations-brand-name = Firefox Translations
++-profiler-brand-name = { -brand-short-name } Profiler
++-translations-brand-name = { -brand-short-name } Translations
+ -focus-brand-name = Firefox Focus
+ -relay-brand-name = Firefox Relay
+ -relay-brand-short-name = Relay
+@@ -41,15 +41,15 @@
+ 
+ # “Suggest” can be localized, “Firefox” must be treated as a brand
+ # and kept in English.
+--firefox-suggest-brand-name = Firefox Suggest
++-firefox-suggest-brand-name = { -brand-short-name } Suggest
+ 
+ # ”Home" can be localized, “Firefox” must be treated as a brand
+ # and kept in English.
+--firefox-home-brand-name = Firefox Home
++-firefox-home-brand-name = { -brand-short-name } Home
+ 
+ # View" can be localized, “Firefox” must be treated as a brand
+ # and kept in English.
+--firefoxview-brand-name = Firefox View
++-firefoxview-brand-name = { -brand-short-name } View
+ 
+ # Firefox Labs is the name for a page in Settings to allow users to learn about
+ # experimental and in-development features, and turn those features on and off.

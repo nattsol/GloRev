@@ -1,0 +1,11 @@
+[package]
+name = "waker-test"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+mio = { version = "=1.2.4", features = ["os-poll", "net", "os-ext"] }
+
+[profile.release]
+panic = "abort"

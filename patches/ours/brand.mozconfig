@@ -1,0 +1,8 @@
+# Identity values from brand/brand.conf, which build/build.sh exports before configure.
+# ours/*-brand-vendor-and-profile-folder.patch reads OMB_APP_VENDOR and OMB_APP_PROFILE; the bundle ID's
+# prefix becomes the distribution ID (the branding's configure.sh supplies the last part).
+if [ -n "${BUNDLE_ID:-}" ]; then
+  export OMB_APP_VENDOR="${VENDOR:?VENDOR missing from brand/brand.conf}"
+  export OMB_APP_PROFILE="${PROFILE_DIR:-$BRAND_SHORT}"
+  ac_add_options --with-distribution-id="${BUNDLE_ID%.*}"
+fi

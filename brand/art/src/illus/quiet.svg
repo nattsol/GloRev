@@ -1,0 +1,20 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
+  <defs>
+    <clipPath id="round">
+      <circle cx="60" cy="60" r="56"/>
+    </clipPath>
+    <linearGradient id="mist" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#8194AB" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#8194AB" stop-opacity=".25"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#round)">
+    <circle cx="60" cy="60" r="56" fill="url(#mist)"/>
+    <path d="M45 65a15 15 0 0 1 30 0Z" fill="#C5A46B" opacity=".52"/>
+    <path d="M4 69l20-13a7 7 0 0 1 8 0l17 11h31l13-9a7 7 0 0 1 8 0l15 11v2H4Z" fill="#8497AD" opacity=".48"/>
+    <path d="M6 71h108m-66 8h24" fill="none" stroke="#8194AB" stroke-opacity=".44" stroke-width="1.5" stroke-linecap="round"/>
+  </g>
+</svg>

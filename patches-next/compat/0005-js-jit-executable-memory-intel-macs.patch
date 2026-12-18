@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] JIT executable memory: generic mmap commit and decommit on
+ Intel Macs
+
+What: On Darwin without JS_USE_APPLE_FAST_WX (every Intel Mac), committing
+  and decommitting JIT pages uses the generic Unix path (mmap with
+  MAP_FIXED and the requested protection) instead of madvise
+  (MADV_FREE_REUSE and MADV_FREE_REUSABLE) plus mprotect. Reservation is
+  unchanged (MAP_JIT, then decommit), so after the first decommit the
+  region is a plain mapping without MAP_JIT.
+Why: Mozilla's Intel-Mac scheme exists for the Hardened Runtime on 10.14
+  and later, which requires MAP_JIT memory (bug 1474447, Firefox 123).
+  Old macOS has no Hardened Runtime; the Momiji commit gives no further
+  reason.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+  Compile-time: applies to every Intel build of this tree.
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox.
+Security: Yes. This is JIT code memory. Write-xor-execute is kept: pages
+  are never writable and executable at once. If the app is ever signed
+  with the Hardened Runtime (Developer ID notarization), this must become
+  version-gated, since 10.14 and later then require MAP_JIT for JIT pages.
+Test: on 10.10, JS-heavy pages run with the JIT on (about:support lists no
+  JIT disabled); a JS benchmark runs without crashing.
+---
+ js/src/jit/ProcessExecutableMemory.cpp | 19 +++----------------
+ 1 file changed, 3 insertions(+), 16 deletions(-)
+
+diff --git a/js/src/jit/ProcessExecutableMemory.cpp b/js/src/jit/ProcessExecutableMemory.cpp
+index cea7d764ca9627554514a12dd74101651f166188..e6b095c8e1146f5eac188a9a34d34010c6dac812 100644
+--- a/js/src/jit/ProcessExecutableMemory.cpp
++++ b/js/src/jit/ProcessExecutableMemory.cpp
+@@ -562,21 +562,12 @@ static unsigned ProtectionSettingToFlags(ProtectionSetting protection) {
+ [[nodiscard]] static bool CommitPages(void* addr, size_t bytes,
+                                       ProtectionSetting protection) {
+   // See the comment in ReserveProcessExecutableMemory.
+-#  if defined(XP_DARWIN)
++#if defined(JS_USE_APPLE_FAST_WX)
+   int ret;
+   do {
+     ret = madvise(addr, bytes, MADV_FREE_REUSE);
+   } while (ret != 0 && errno == EAGAIN);
+-  if (ret != 0) {
+-    return false;
+-  }
+-#    if !defined(JS_USE_APPLE_FAST_WX)
+-  unsigned flags = ProtectionSettingToFlags(protection);
+-  if (mprotect(addr, bytes, flags)) {
+-    return false;
+-  }
+-#    endif
+-  return true;
++  return ret == 0;
+ #  else
+   unsigned flags = ProtectionSettingToFlags(protection);
+   void* p = MozTaggedAnonymousMmap(addr, bytes, flags,
+@@ -592,12 +583,8 @@ static unsigned ProtectionSettingToFlags(ProtectionSetting protection) {
+ 
+ static void DecommitPages(void* addr, size_t bytes) {
+   // See the comment in ReserveProcessExecutableMemory.
+-#  if defined(XP_DARWIN)
++#if defined(JS_USE_APPLE_FAST_WX)
+   int ret;
+-#    if !defined(JS_USE_APPLE_FAST_WX)
+-  ret = mprotect(addr, bytes, PROT_NONE);
+-  MOZ_RELEASE_ASSERT(ret == 0);
+-#    endif
+   do {
+     ret = madvise(addr, bytes, MADV_FREE_REUSABLE);
+   } while (ret != 0 && errno == EAGAIN);

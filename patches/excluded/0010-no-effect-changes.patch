@@ -1,0 +1,259 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: changes with no effect on our build
+
+Excluded:
+  - RLBox noop and wasm2c thread-local fallbacks and the libjpeg-turbo
+    THREAD_LOCAL removal, all under MAC_OS_X_VERSION_MIN_REQUIRED < 10.7:
+    they only apply to a 10.6 target.
+  - .cargo-checksum.json rewrites for autocfg, rure and zip (Mozilla
+    builds these from path patches in Cargo.toml, so cargo never checks
+    those files) and for neqo-bin, neqo-udp and thin-vec (same entries,
+    new formatting).
+  - quinn-udp's checksum list emptied to "files": {}, which turns off
+    cargo's per-file check for that crate while its files are identical to
+    Mozilla's. Mozilla's list is kept, so the check stays on.
+  - An unused #include in nsHttpHandler.cpp left by a reverted user-agent
+    change.
+Origin: Momiji commits 2f997ded7351 and 1791f4d92e71.
+---
+ media/libjpeg/simd/x86_64/jsimd.c                             |  14 +++++++++-
+ netwerk/protocol/http/nsHttpHandler.cpp                       |   1 +
+ third_party/rlbox/include/rlbox_noop_sandbox.hpp              |  29 ++++++++++++++++++--
+ third_party/rlbox_wasm2c_sandbox/include/rlbox_wasm2c_tls.hpp |  26 +++++++++++++++++-
+ third_party/rust/autocfg/.cargo-checksum.json                 | Bin 1263 -> 1264 bytes
+ third_party/rust/neqo-bin/.cargo-checksum.json                | Bin 1221 -> 1222 bytes
+ third_party/rust/neqo-udp/.cargo-checksum.json                | Bin 264 -> 265 bytes
+ third_party/rust/quinn-udp/.cargo-checksum.json               | Bin 1596 -> 102 bytes
+ third_party/rust/rure/.cargo-checksum.json                    | Bin 1323 -> 1324 bytes
+ third_party/rust/thin-vec/.cargo-checksum.json                | Bin 924 -> 925 bytes
+ third_party/rust/zip/.cargo-checksum.json                     | Bin 3271 -> 3272 bytes
+ 11 files changed, 65 insertions(+), 5 deletions(-)
+
+diff --git a/media/libjpeg/simd/x86_64/jsimd.c b/media/libjpeg/simd/x86_64/jsimd.c
+index 8cfd38b1f6d534b9ab81273f755fb84a5865c222..956def9e2408877cefddcf4b293034f6fbae8b39 100644
+--- a/media/libjpeg/simd/x86_64/jsimd.c
++++ b/media/libjpeg/simd/x86_64/jsimd.c
+@@ -29,9 +29,21 @@
+ #define IS_ALIGNED_SSE(ptr)  (IS_ALIGNED(ptr, 4)) /* 16 byte alignment */
+ #define IS_ALIGNED_AVX(ptr)  (IS_ALIGNED(ptr, 5)) /* 32 byte alignment */
+ 
++#if defined(XP_DARWIN)
++#include <AvailabilityMacros.h>
++#endif
++#if !defined(MAC_OS_X_VERSION_10_7) || \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_7
++/* see comments at
++ * https://github.com/libjpeg-turbo/libjpeg-turbo/commit/ae87a958613b69628b92088b313ded0d4f59a716
++ * all removing THREAD_LOCAL does is affect thread safety of the
++ * error handler. even the dev thought it was "innocuous"
++ */
++#  define THREAD_LOCAL
++#endif
++
+ static THREAD_LOCAL unsigned int simd_support = (unsigned int)(~0);
+ static THREAD_LOCAL unsigned int simd_huffman = 1;
+-
+ /*
+  * Check what SIMD accelerations are supported.
+  */
+diff --git a/netwerk/protocol/http/nsHttpHandler.cpp b/netwerk/protocol/http/nsHttpHandler.cpp
+index eccfe0a78087171e124754a6f5554cecfe4a44d7..44fd98c09b13a1625d3356c24e4a7531066b2065 100644
+--- a/netwerk/protocol/http/nsHttpHandler.cpp
++++ b/netwerk/protocol/http/nsHttpHandler.cpp
+@@ -111,6 +111,7 @@
+ 
+ #if defined(XP_MACOSX)
+ #  include <CoreServices/CoreServices.h>
++#  include "nsCocoaFeatures.h"
+ #endif
+ 
+ //-----------------------------------------------------------------------------
+diff --git a/third_party/rlbox/include/rlbox_noop_sandbox.hpp b/third_party/rlbox/include/rlbox_noop_sandbox.hpp
+index 007f083991403ffd867ebae22dab72bfff497d6d..acf24a0c8c77717ce2f8498af35570c627638ff5 100644
+--- a/third_party/rlbox/include/rlbox_noop_sandbox.hpp
++++ b/third_party/rlbox/include/rlbox_noop_sandbox.hpp
+@@ -21,8 +21,32 @@ struct rlbox_noop_sandbox_thread_data
+ };
+ 
+ #ifdef RLBOX_EMBEDDER_PROVIDES_TLS_STATIC_VARIABLES
+-
++#  ifdef XP_DARWIN
++#  include <AvailabilityMacros.h>
++#  endif
+ rlbox_noop_sandbox_thread_data* get_rlbox_noop_sandbox_thread_data();
++#  if !defined(MAC_OS_X_VERSION_10_7) || \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_7
++//10.6 tls implementation
++#    define RLBOX_NOOP_SANDBOX_STATIC_VARIABLES()                                      \
++      static pthread_key_t lckey_noop;                                                 \
++      static pthread_once_t lckey_noop_once = PTHREAD_ONCE_INIT;                       \
++      static void make_key(void) {                                                     \
++          pthread_key_create(&lckey_noop, NULL);                                       \
++      }                                                                                \
++      namespace rlbox {                                                                \
++        rlbox_noop_sandbox_thread_data *get_rlbox_noop_sandbox_thread_data(void) {     \
++            pthread_once(&lckey_noop_once, make_key);                                  \
++            rlbox_noop_sandbox_thread_data *config = (rlbox_noop_sandbox_thread_data*) \
++                                                     pthread_getspecific(lckey_noop);  \
++            if (!config) {                                                             \
++                config = new rlbox_noop_sandbox_thread_data();                         \
++                pthread_setspecific(lckey_noop, config);                               \
++            }                                                                          \
++            return config;                                                             \
++        }                                                                              \
++      }
++#  else
+ #  define RLBOX_NOOP_SANDBOX_STATIC_VARIABLES()                                \
+     thread_local rlbox::rlbox_noop_sandbox_thread_data                         \
+       rlbox_noop_sandbox_thread_info{ 0, 0 };                                  \
+@@ -33,9 +57,8 @@ rlbox_noop_sandbox_thread_data* get_rlbox_noop_sandbox_thread_data();
+       }                                                                        \
+     }                                                                          \
+     static_assert(true, "Enforce semi-colon")
+-
+ #endif
+-
++#endif
+ /**
+  * @brief Class that implements the null sandbox. This sandbox doesn't actually
+  * provide any isolation and only serves as a stepping stone towards migrating
+diff --git a/third_party/rlbox_wasm2c_sandbox/include/rlbox_wasm2c_tls.hpp b/third_party/rlbox_wasm2c_sandbox/include/rlbox_wasm2c_tls.hpp
+index e133245fc8a5e66786e720fdd5a54129f7e2a7fa..d952201b1be46f1be259ba0b755af98af175e51a 100644
+--- a/third_party/rlbox_wasm2c_sandbox/include/rlbox_wasm2c_tls.hpp
++++ b/third_party/rlbox_wasm2c_sandbox/include/rlbox_wasm2c_tls.hpp
+@@ -15,7 +15,31 @@ struct rlbox_wasm2c_sandbox_thread_data
+ #ifdef RLBOX_EMBEDDER_PROVIDES_TLS_STATIC_VARIABLES
+ 
+ rlbox_wasm2c_sandbox_thread_data* get_rlbox_wasm2c_sandbox_thread_data();
++#if defined(XP_DARWIN)
++#include <AvailabilityMacros.h>
++#endif
+ 
++#  if !defined(MAC_OS_X_VERSION_10_7) || \
++         MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_7
++#   define RLBOX_WASM2C_SANDBOX_STATIC_VARIABLES()                                       \
++     static pthread_key_t lckey_wasm2c;                                                  \
++     static pthread_once_t lckey_wasm2c_once = PTHREAD_ONCE_INIT;                        \
++     static void make_key(void) {                                                        \
++         pthread_key_create(&lckey_wasm2c, NULL);                                        \
++     }                                                                                   \
++     namespace rlbox {                                                                   \
++       rlbox_wasm2c_sandbox_thread_data *get_rlbox_wasm2c_sandbox_thread_data(void) {    \
++         pthread_once(&lckey_wasm2c_once, make_key);                                     \
++         rlbox_wasm2c_sandbox_thread_data *config = (rlbox_wasm2c_sandbox_thread_data*)  \
++                                                     pthread_getspecific(lckey_wasm2c);  \
++         if (!config) {                                                                  \
++           config = new rlbox_wasm2c_sandbox_thread_data();                              \
++           pthread_setspecific(lckey_wasm2c, config);                                    \
++         }                                                                               \
++         return config;                                                                  \
++       }                                                                                 \
++     }
++#  else
+ #  define RLBOX_WASM2C_SANDBOX_STATIC_VARIABLES()                              \
+     thread_local rlbox::rlbox_wasm2c_sandbox_thread_data                       \
+       rlbox_wasm2c_sandbox_thread_info{ 0, 0 };                                \
+@@ -27,7 +51,7 @@ rlbox_wasm2c_sandbox_thread_data* get_rlbox_wasm2c_sandbox_thread_data();
+       }                                                                        \
+     }                                                                          \
+     static_assert(true, "Enforce semi-colon")
+-
++#  endif
+ #endif
+ 
+ } // namespace rlbox
+diff --git a/third_party/rust/autocfg/.cargo-checksum.json b/third_party/rust/autocfg/.cargo-checksum.json
+index e4cc3fc45aebccae43698aa41589a3969c409a04..63c0002b651b3ac52d03881c40961c94f4fb525b 100644
+GIT binary patch
+delta 79
+zcmWN_%ME}a3;@s&PB;xn>F4GI>_92q%MDB%Oh?dnd{27QHR2)QlB=0cHqGp;B(!@$
+e(Yjh~XrsYmqrZU$iP0)p(0n?A;C;p(!uA2d5*CO6
+
+delta 77
+zcmWN=(G7qg3<ba#zSyRe0_D#M+@Vn3UT$FGU^;?ca&LU%Wnr%{N>X$wIu~^nXkO+l
+c@IlkjZOufQbr4rZatuf7vt;_W`wYkS0imrI3;+NC
+
+diff --git a/third_party/rust/neqo-bin/.cargo-checksum.json b/third_party/rust/neqo-bin/.cargo-checksum.json
+index e26559928e3b4e972938d4b32a5a62f10aba0900..2ad2f4ac64a67acea635cc80a9e70d2924217c45 100644
+GIT binary patch
+delta 9
+QcmX@gd5m+zQ5Hrn026uxA^-pY
+
+delta 7
+OcmX@cd6aX*Q5FCVLIW27
+
+diff --git a/third_party/rust/neqo-udp/.cargo-checksum.json b/third_party/rust/neqo-udp/.cargo-checksum.json
+index 162932df3cc81c9fb700b9becefa2e105c8d5714..abb35e611e2edd84053bdbd97bc77d42c1fefc21 100644
+GIT binary patch
+delta 9
+QcmeBR>SWr$!N|x301Qh3+5i9m
+
+delta 7
+OcmeBV>R{Ty!3Y2dqXEwV
+
+diff --git a/third_party/rust/quinn-udp/.cargo-checksum.json b/third_party/rust/quinn-udp/.cargo-checksum.json
+index cb88584fd3141d92bf78e0a036ff489e1d027b2e..58f96c0d3532e6284fcb8e55809b3ec89534a590 100644
+GIT binary patch
+delta 45
+tcmdnPlcrS7r2qs<X_+~x#Y$ER)wMbhfr7;3?8Nj`pwQ%>tWHc^wE!3(40`|o
+
+literal 1596
+zcmY*ZO>dM(4E`^Bror}%$75~?Ar+~uDz$fHdpu!F$VS<uR6_jsdX+%SWe@xAKJWAC
+zFNb}+$@AgWm%~-q{q^bn-*J9_yxpg(zs{%I!>a?i=*m7JkV7XJTDn_mpTV@qM(?3%
+zgU9IJQJlKV1W09BEe<aZZ!W-BH>dbmc+AZJdrH_2&JMblm|=u4Ika2?(1$Sv@6mcw
+zRZL)Z=(Z8R<2{@{-4vd<wwP)I)A}03_0BfN^2Wexx#Wu2>b8=GCT~oKTq;WxH2ep=
+ztJD4Qx<Dg`8`K~62<fn6=-Ai?H-I^_Wlk~#+R+v_Ul@aygjjB1R4CA2-o1JI+aGU#
+zdj0$BH$T6<U<xj3y0)SeaMbT&qzkQvGh^^17$nrlX^Rd*%_%E(;|1pZf0)0%`?CPM
+zQ#}Y9GId+igtmsXnX_~n=$sMhMhIc8S7@x44Et!QmB9tj^EN)@`Q^ih`_tp~hr7pz
+ztNSX$febuM2A1o^MR;1w&4i|GOJ*eo>4laSODY>~j6n?t4$jFJ=*Q#DdO|a)K$Aiy
+zP9I}}PnOOuqmb2Ri`;vvw-`8)kxNi{LQ6-%;|1+}A203h?k3-FJ3o`mB4$peYc#d2
+z;^2b5TdRn)Nq2=_bwCLgE<w98t3I(*quZv7{tIk;I$yv1bb97md1NfZ3TKCr6tShf
+z0|D%d^v(dv5vxjB6HtPx*pAK&+b#D0K_73A|2#Q>)?rrpvK(#0s-Xfg9KD*0&_+f@
+znUv)a@UEnM5{Uq(R*BmWR6ieY*Xi^533$colx<c73mWMNlA;@;h|3fD+S4O2(bb4+
+z0lR4lp-TbQ7|(QXj{byK>H=p8@`_eFPMy^u9;@Q*T_WrG&RM9t>XEfa1Q%3n-K)gy
+zJKpW%v-I4x+EMPARv<Q@hS!ViYHc<18D2f*CTMuEd0|snrqB$XWq*_YpO;ihY9nR8
+zZ^^lPcE;>kr>LTeItO4-UYM78N?yggoCJ3AZc6%0@w1(e&*6+50Z1Kutz{FvM-dT<
+zlnV7ybFVzQMJHp&ak0ev3SKh}ziIw4m(sH^n@g`<cokm&>nv4P7?Ne^9ws!EGj%7m
+zv^q&%=PRYhq9XZ_=Z9M6<@1TBpnI!5mOW0<%k%K)R=u8EqWr2?tz83$5djfYTdb?)
+zbp<OXUWczQ4tEwG?K*4Xt@ce(I}oKBx;bx~eRhSRy?~2c$R4btuF2|+ATG5EBxI;B
+H4`2TULR-Y%
+
+diff --git a/third_party/rust/rure/.cargo-checksum.json b/third_party/rust/rure/.cargo-checksum.json
+index 9d2b210a34c371aec77a68ffdd8296ae91369d54..60436743be02a560d0a000ec900dc4385dd02025 100644
+GIT binary patch
+delta 147
+zcmWN}yA1*{3;<A_uDb~s!{5Yi&@F*P>)6RW>;Vm8E_Q%7z<VCA<8e8WCss0*QaCuJ
+zAq^#-T{?!5ugZv8C^pv2He6VlkwvG^r1$-{pCnjnYTY8V`T*$FsSNl(uGN}M4<%X!
+V9F|ayIT}l{89>43yI;5M_yNh3C>a0%
+
+delta 145
+zcmWN}u?+$-3<Xf3>uv(Zh!e-oZ_q7)L~F;+JnR7tVlH;z-T?2tzxL<#5YJE_g}ayt
+z1dCU~y*DN+j;f|J`pD9RnWlSlMTo|bS=m01`*t9KROQTSExZ>E$~r@dtIL@a1<G92
+UOKX#m2Gg_-OLoKf{<hoY54Bk-Qvd(}
+
+diff --git a/third_party/rust/thin-vec/.cargo-checksum.json b/third_party/rust/thin-vec/.cargo-checksum.json
+index 5647e616a650dbb3e4a58f5ccca1e28805707801..ffb5fd56e2cff0305b673fcb21d4284d7676c8cd 100644
+GIT binary patch
+delta 9
+QcmbQkK9_yN9A-u?01zhvq5uE@
+
+delta 7
+OcmbQsK8Jn79A*Ft?*f+q
+
+diff --git a/third_party/rust/zip/.cargo-checksum.json b/third_party/rust/zip/.cargo-checksum.json
+index a02578688fa2b6cb1bbe2e434955cece25d00a43..b70106676f63abada5e6d8eb43366975428f3b35 100644
+GIT binary patch
+delta 216
+zcmWNKyKMt73<VKacHjlvc?40UD5`P13cq7y2@jDrfG2R}j1`p!ynFY){9S%;$2*ed
+z;zpxM5F<=yNq5PD>YQD1sK;<6A$K3ufK)(eI}YlP@1xxvd5A)(fwz*89gPgaIMQ$|
+z6cdfw)L{SeYOv5sVb11@@_9YI4qq`btw<!g?ij;v58zcEq+qlnrUs{Xa?(aQ87pG1
+Nf`_-q_5Abk`44_%J@Nnm
+
+delta 214
+zcmW-byKO@;3;=;t4v+=hc?6N7M6z+b3cq7y2@m1cKqg3)jFkuXhr9bb|DK=M(`}<l
+zY|lwabB0>CVI?WDE#+hfAE`Db)Xs@quxlgWOp9Q<f1UisR+I<qQO!s~J=1q;I@j8b
+zVhsW>Q7wgqMY<M?kEv16-<S8Fx6i0FL0h0?Ls_=X9L9p~F$8>f;-I6|nR<LL>2O^T
+LgLX*VFCUM88Uj6x
+

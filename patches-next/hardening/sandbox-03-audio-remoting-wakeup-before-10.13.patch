@@ -1,0 +1,125 @@
+Subject: [hardening] Audio remoting gets its replies on macOS 10.12 and earlier
+
+What: In the vendored mio crate (1.2.4), macOS registers the EVFILT_USER
+  event a Waker uses once, when the Waker is made, and each wake triggers
+  that registered event: mio's own macOS code from 0.7 through 1.2.2. Other
+  systems keep mio 1.2.4's code.
+Why an old macOS needs it: mio 1.2.3 (commit 45f9cd235911, 2026-07-31) stopped
+  registering the event on macOS and instead adds and triggers it in one
+  kevent call (EV_ADD | EV_ONESHOT with NOTE_TRIGGER). Kernels before
+  macOS 10.13 copy the event into the kernel with its flags already cleared,
+  then let the EVFILT_USER attach routine look for NOTE_TRIGGER, which is
+  gone (bsd/kern/kern_event.c, kqueue_register and filt_userattach, in
+  xnu-2782.40.9 for 10.10, xnu-3248.60.10 for 10.11 and xnu-3789.70.16 for
+  10.12; xnu-4570 for 10.13 reads the saved flags). So the first wake, and
+  every wake after a delivered one, is lost. AudioIPC (audioipc2) wakes its
+  event loop through mio's Waker for every request. Firefox forces audio
+  remoting on whenever the content sandbox is on (dom/media/CubebUtils.cpp,
+  "content sandbox enabled - forcing true"), and on OS X 10.10 the first
+  request never reached the loop: the browser's own audio device query
+  (about:support) blocked its main thread for good, and pages with audio or
+  video never finished loading.
+OS versions: 10.9 to 10.12 need it. On 10.13 and later a registered event and
+  a one-shot event behave the same, and this is the code mio shipped on every
+  macOS until July 2026.
+Origin: ours. The macOS code is mio 1.2.2's, unchanged
+  (github.com/tokio-rs/mio, src/sys/unix/selector/kqueue.rs at v1.2.2). mio
+  itself put the registration back for FreeBSD for the same reason (commit
+  b2504b450494, "Add back Waker setup for FreeBSD").
+Security-relevant: yes. It keeps Mozilla's design with the sandbox on: audio
+  is played by the browser's parent process and content processes get no
+  CoreAudio access. Without it the choice was audio remoting off below some
+  macOS version, with CoreAudio opened to content processes there.
+How to tell it works: tests/sandbox/xul_waker.py on the built XUL finds the
+  registration and the patched trigger and no unpatched trigger (measured: a
+  153.9.0esr XUL without this patch has the unpatched trigger in 4 places).
+  On 10.10 with the content sandbox on, the smoke suite's about-support check
+  lists the audio devices in under a second, and media-h264, media-aac and
+  (with the Mac awake) audio-output pass; measured 2026-12-18 on a 2010 iMac
+  on OS X 10.10.5, where the same build without this patch hung about:support
+  and tabs playing media. tests/sandbox/waker/ builds a 6-wake test of the
+  crate for running on an old Mac.
+---
+ third_party/rust/mio/.cargo-checksum.json            | Bin 6601 -> 6601 bytes
+ third_party/rust/mio/src/sys/unix/selector/kqueue.rs |  27 ++++++++++++++++++--
+ third_party/rust/mio/src/sys/unix/waker/selector.rs  |   1 +
+ 3 files changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/third_party/rust/mio/.cargo-checksum.json b/third_party/rust/mio/.cargo-checksum.json
+index b3e6cb0bddb08814fa0c5a6038def4e309937de9..6e653539aff09bbfcf553c52297335c8faf4d4fa 100644
+GIT binary patch
+delta 151
+zcmWN`u@S;B3;@7}qazI!TgZ}S$#)c4f&pYn-iC?+C~3LN6xoS_G~fJAJAHqbwJBO6
+zRXL1Q9<3pkrjb%<0tR!HNXs7G%0S23LChI^TFQLAm)rJOKBtvYBDA}yI|dL1qJ<A(
+dh$7Z<IJE|%sK$NFP$o+_qI4fqxBK;Z{sXJzEeQYs
+
+delta 151
+zcmWN_s}TZ03;<BW;5dV#izJ)h&LFM{3P|>{-JmD{iDiZ=t|tUM`S!NA_xH5crllPi
+zLpKz5ZbL>F=<=_IIE_)<`q1GlX#%Mk)C(tjIX|Au<#StJhZUw|2?ViIX4!Nd>|!Y4
+bOlZ)c&zML^RcIrFIY`izA{qE|J>QQ%@+vAX
+
+diff --git a/third_party/rust/mio/src/sys/unix/selector/kqueue.rs b/third_party/rust/mio/src/sys/unix/selector/kqueue.rs
+index f05e676a9c48ec6eee993bf6af95fdbd760d8636..a9075977bdcad944b9371f3c1c534811edf981b6 100644
+--- a/third_party/rust/mio/src/sys/unix/selector/kqueue.rs
++++ b/third_party/rust/mio/src/sys/unix/selector/kqueue.rs
+@@ -212,10 +212,13 @@ impl Selector {
+     }
+     }
+ 
+-    // For Darwin (macOS, iOS, etc.) we don't need any setup.
++    // For Darwin (iOS, etc.) we don't need any setup. On macOS before 10.13
++    // (xnu-4570) the kernel drops NOTE_TRIGGER on an EVFILT_USER event that the
++    // same call adds, so macOS registers the event once here.
+     #[cfg(any(
+         target_os = "dragonfly",
+         target_os = "freebsd",
++        target_os = "macos",
+         target_os = "netbsd",
+         target_os = "openbsd",
+     ))]
+@@ -238,12 +241,32 @@ impl Selector {
+         })
+     }
+ 
++    /// Trigger the user space event (`EVFILT_USER`) `setup_waker` registered.
++    #[cfg(target_os = "macos")]
++    pub fn wake(&self, token: Token) -> io::Result<()> {
++        let mut kevent = kevent!(
++            0,
++            libc::EVFILT_USER,
++            libc::EV_ADD | libc::EV_RECEIPT,
++            token.0
++        );
++        kevent.fflags = libc::NOTE_TRIGGER;
++
++        let kq = self.kq.as_raw_fd();
++        syscall!(kevent(kq, &kevent, 1, &mut kevent, 1, ptr::null())).and_then(|_| {
++            if (kevent.flags & libc::EV_ERROR) != 0 && kevent.data != 0 {
++                Err(io::Error::from_raw_os_error(kevent.data as i32))
++            } else {
++                Ok(())
++            }
++        })
++    }
++
+     /// Generate a user space event (`EVFILT_USER`) using `token`.
+     #[cfg(any(
+         target_os = "dragonfly",
+         target_os = "freebsd",
+         target_os = "ios",
+-        target_os = "macos",
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "tvos",
+diff --git a/third_party/rust/mio/src/sys/unix/waker/selector.rs b/third_party/rust/mio/src/sys/unix/waker/selector.rs
+index b3b47d4c8760e088d35bc606c2a5ad9f2dfb9992..fb323b43222c8f7be6aee5430b5a3ddf0aad0db3 100644
+--- a/third_party/rust/mio/src/sys/unix/waker/selector.rs
++++ b/third_party/rust/mio/src/sys/unix/waker/selector.rs
+@@ -16,6 +16,7 @@ impl Waker {
+         #[cfg(any(
+             target_os = "dragonfly",
+             target_os = "freebsd",
++            target_os = "macos",
+             target_os = "netbsd",
+             target_os = "openbsd"
+         ))]

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: DYLD_LIBRARY_PATH for every child process
+
+Excluded: GeckoChildProcessHost sets DYLD_LIBRARY_PATH to the app folder
+  for every child. Momiji needs it because its packaging rewrites
+  libSystem to @executable_path/libMacportsLegacySystem.B.dylib, which a
+  child executable (in a nested .app) does not resolve. Our recipe links
+  the legacy library with loader-relative install names per binary, which
+  resolve without an environment variable.
+Restore-if: a child process fails to start on 10.10 with a dyld "Library
+  not loaded: libMacportsLegacySystem" error.
+Origin: Momiji commit 2f997ded7351.
+---
+ ipc/glue/GeckoChildProcessHost.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/ipc/glue/GeckoChildProcessHost.cpp b/ipc/glue/GeckoChildProcessHost.cpp
+index 068e9d25273d92c6abd94ac1bde4bf3549d95a0f..7c398a4f2a444ebf9416129afafcbe7e234df580 100644
+--- a/ipc/glue/GeckoChildProcessHost.cpp
++++ b/ipc/glue/GeckoChildProcessHost.cpp
+@@ -1221,9 +1221,13 @@ Result<Ok, LaunchError> PosixProcessLauncher::DoSetup() {
+     nsCString new_dyld_lib_path(path.get());
+     if (PR_GetEnv("MOZ_RUN_GTEST")) {
+       new_dyld_lib_path = path + "/gtest:"_ns + new_dyld_lib_path;
+-      mLaunchOptions->env_map["DYLD_LIBRARY_PATH"] = new_dyld_lib_path.get();
+     }
+ 
++    // dyld versions used by legacy macOS do not resolve all bundled
++    // libraries through the modern executable-relative install names. Make
++    // the application directory explicit for every child process.
++    mLaunchOptions->env_map["DYLD_LIBRARY_PATH"] = new_dyld_lib_path.get();
++
+     // DYLD_INSERT_LIBRARIES is currently unused by default but we allow
+     // it to be set by the external environment.
+     const char* interpose = PR_GetEnv("DYLD_INSERT_LIBRARIES");

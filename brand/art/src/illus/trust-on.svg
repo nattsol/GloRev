@@ -1,0 +1,26 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="metal" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#2F619A"/>
+      <stop offset="1" stop-color="#112D60"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFD629"/>
+      <stop offset="1" stop-color="#FF9508"/>
+    </linearGradient>
+  </defs>
+  <path d="M33 31v-8a17 17 0 0 1 34 0v8" fill="none" stroke="#518CC2" stroke-width="4.5"/>
+  <path d="M20 41h60l-8 40H28Z" fill="url(#metal)" stroke="#518CC2" stroke-width="2"/>
+  <path d="M28 44h44l-6 33H34Z" fill="url(#glass)"/>
+  <path d="M66 44h6l-6 33h-6Z" fill="#EF2D10" opacity=".24"/>
+  <path d="M50 55l13 10-13 10-12-6Z" fill="#EF2D10"/>
+  <path d="M50 55l9 8-10 4-11 2Z" fill="#FFE85F"/>
+  <path d="M35 25h30q5 0 9 4l12 12v3H14v-3l12-12q4-4 9-4Z" fill="#1B457D"/>
+  <path d="M15 41l11-12q4-4 9-4h30q5 0 9 4l11 12" fill="none" stroke="#518CC2" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M30 77h40q5 0 8 4l8 8q1 5-4 5H18q-5 0-4-5l8-8q3-4 8-4Z" fill="#1B457D"/>
+  <path d="M14 87h72v3q0 4-4 4H18q-4 0-4-4Z" fill="#0A1F4A"/>
+  <path d="M20 87h60" stroke="#2F619A" stroke-width="2" stroke-linecap="round"/>
+</svg>

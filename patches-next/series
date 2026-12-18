@@ -1,0 +1,42 @@
+# Our patch series on Mozilla's release named in UPSTREAM, applied in this order (tools/series.py apply,
+# build/build.sh). compat/: old-macOS work carried from Momiji. ours/: our own changes. hardening/: the sandbox
+# and services hardening. What each does: its header. How the whole differs from Mozilla and Momiji: docs/DIFFERENCES.md.
+compat/0001-build-old-macos-deployment-target.patch
+compat/0002-app-icon-from-icns-only.patch
+compat/0003-cocoa-os-version-checks-and-sdk-declarations.patch
+compat/0004-runtime-locks-threads-files-old-macos.patch
+compat/0005-js-jit-executable-memory-intel-macs.patch
+compat/0006-ipc-socket-transport-and-process-launch.patch
+compat/0007-rlbox-shared-lock-10.9-10.11.patch
+compat/0008-osclientcerts-old-security-apis.patch
+compat/0009-graphics-opengl-compositor-webgl.patch
+compat/0010-fonts-coretext-old-macos.patch
+compat/0011-fonts-variable-instancing-before-10.13.patch
+compat/0012-native-aqua-theme-coreui.patch
+compat/0013-windows-menus-input-appkit-old-macos.patch
+compat/0015-accessibility-old-macos.patch
+compat/0016-app-startup-launch-services-old-macos.patch
+compat/0017-media-videotoolbox-runtime-linking-and-vda.patch
+compat/0018-camera-microphone-capture-old-macos.patch
+compat/0019-screen-capture-permission-before-10.15.patch
+compat/0020-audio-midi-coreaudio-old-macos.patch
+compat/0021-updater-old-macos.patch
+ours/0001-cargo-lock-foreign-types.patch
+ours/0002-minimum-macos-follows-deployment-target.patch
+ours/0003-restore-widget-listener-null-check.patch
+ours/0004-brand-vendor-and-profile-folder.patch
+ours/0005-brand-own-feature-names.patch
+ours/0006-rust-feature-gates-for-stock-compiler.patch
+ours/0007-rlbox-lock-from-mozglue.patch
+ours/0008-build-folder-out-of-app-files.patch
+ours/0009-updater-helper-install-log-before-10.11.patch
+ours/0010-dmg-install-no-elevated-copy.patch
+ours/0011-updater-xpc-before-10.12.patch
+hardening/sandbox-01-policies-old-macos.patch
+hardening/sandbox-02-off-before-10.9.patch
+hardening/sandbox-03-audio-remoting-wakeup-before-10.13.patch
+hardening/services-default-prefs.patch
+hardening/services-normandy-healthreport-off.patch
+hardening/services-mar-certs-pem.patch
+hardening/services-mar-certs.patch
+hardening/services-update-url.patch

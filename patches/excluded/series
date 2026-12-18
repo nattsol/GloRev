@@ -1,0 +1,14 @@
+# Momiji changes we do not carry, applied after ../series compat/ entries only by the proof.
+0001-sandbox-policies-momiji.patch
+0002-extension-signing-off.patch
+0003-healthreport-normandy-downgrade-off.patch
+0004-soundtouch-outside-rlbox.patch
+0005-child-dyld-library-path.patch
+0006-crashreporter-old-macos.patch
+0007-build-host-macos-ld-classic.patch
+0008-old-rust-compiler-shims.patch
+0009-momiji-build-tooling.patch
+0010-no-effect-changes.patch
+0011-momiji-version-and-about-text.patch
+0012-code-only-for-os-x-10.7-10.8.patch
+0013-audio-remoting-off-macos.patch

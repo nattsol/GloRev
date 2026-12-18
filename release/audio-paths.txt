@@ -1,0 +1,28 @@
+# The sound-output path on macOS: what the overnight sound check (release/tail.py) exercises. When any of these
+# changes between the last build that passed the sound check on the test Mac and a new build, the new build gets the
+# sound check too (docs/UPKEEP.md, "The release tail"). git pathspec patterns: a trailing / is a folder, * matches
+# across folders. Also counted: a change to a preference whose block names cubeb or AudioIPC (media.cubeb.* in
+# modules/libpref/init/StaticPrefList.yaml or all.js), and an added or removed line in our patches that names cubeb,
+# AudioIPC, CoreAudio, AudioStream or audio_thread_priority.
+media/libcubeb/
+third_party/rust/cubeb/
+third_party/rust/cubeb-core/
+third_party/rust/cubeb-backend/
+third_party/rust/cubeb-sys/
+third_party/rust/cubeb-coreaudio/
+third_party/rust/coreaudio-sys/
+third_party/rust/coreaudio-sys-utils/
+third_party/rust/audioipc2/
+third_party/rust/audioipc2-client/
+third_party/rust/audioipc2-server/
+third_party/rust/audio_thread_priority/
+third_party/rust/audio-mixer/
+# the event loop AudioIPC waits on (hardening/sandbox-03 fixes a lost wake-up in it on macOS before 10.13)
+third_party/rust/mio/
+dom/media/CubebUtils.*
+dom/media/AudioStream.*
+dom/media/AudioDeviceInfo.*
+dom/media/GraphDriver.*
+dom/media/mediasink/AudioSink*
+# the content sandbox, which decides that sound goes through AudioIPC
+security/sandbox/mac/

@@ -1,0 +1,4 @@
+{
+ "_comment": "Checks of tests/services/check_services.py that fail on purpose for a build made with these inputs. release/release.py (phase checks) treats a listed failure as expected only when its condition holds, prints it in CHECKS.txt as 'fails as expected', and fails the run on any failure not listed. A listed check that passes is reported so its entry can go. Conditions: no-safebrowsing-key (neither OMB_SAFEBROWSING_KEYFILE nor OMB_SAFEBROWSING_KEY_CMD given), updater-off (OMB_UPDATER is not 1), always. Empty since release 1 (153.9.0esr): every release build carries the Safe Browsing key and the updater with our certificates, channel id and update address (set in the release settings on the build machine), and a build without any of them fails its checks.",
+ "services": []
+}

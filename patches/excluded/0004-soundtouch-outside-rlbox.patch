@@ -1,0 +1,1013 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: SoundTouch outside the RLBox wasm sandbox
+
+Excluded: Reverts Mozilla's separate RLBox library for SoundTouch (the
+  LGPL audio time-stretch library) to the older combined layout and adds
+  soundtouch to non_default_libs, so SoundTouch runs as native code in
+  liblgpllibs instead of inside RLBox's wasm sandbox. The diff
+  gives no old-macOS reason, and our rule keeps stock defaults unless
+  evidence shows one cannot work.
+Restore-if: a build for a 10.9 or 10.10 target fails in the RLBox
+  SoundTouch library (media/libsoundtouch/src) or playback-rate changes
+  crash on 10.10. Then restore this patch and record the evidence here.
+Origin: Momiji commit 2f997ded7351.
+---
+ config/recurse.mk                                |   6 +-
+ dom/media/RLBoxSoundTouch.cpp                    | 162 ++++++++++++++++++++
+ dom/media/RLBoxSoundTouch.h                      |  74 +++++++++
+ dom/media/RLBoxSoundTouchTypes.h                 |  34 ++++
+ dom/media/mediasink/moz.build                    |   2 +-
+ dom/media/moz.build                              |   5 +-
+ media/libsoundtouch/moz-libsoundtouch.patch      |  70 ++++++---
+ media/libsoundtouch/moz.yaml                     |   2 +-
+ media/libsoundtouch/src/RLBoxSoundTouch.h        |  20 +--
+ media/libsoundtouch/src/RLBoxSoundTouchFactory.h |  12 ++
+ media/libsoundtouch/src/STTypes.h                |   9 ++
+ media/libsoundtouch/src/SoundTouch.h             |   2 +-
+ media/libsoundtouch/src/SoundTouchFactory.cpp    |   2 +
+ media/libsoundtouch/src/SoundTouchFactory.h      |   2 +
+ media/libsoundtouch/src/moz.build                | 111 +++-----------
+ media/libsoundtouch/src/sources.mozbuild         |  26 ++++
+ security/rlbox/moz.build                         |  75 ++++++++-
+ toolkit/moz.configure                            |   2 +-
+ 18 files changed, 469 insertions(+), 147 deletions(-)
+
+diff --git a/config/recurse.mk b/config/recurse.mk
+index 0a112c3bbf2701cabbee3d39e48d9ad26944e0c1..76b8d398df2d7e0dc6f9d06801b60a30ac37fd29 100644
+--- a/config/recurse.mk
++++ b/config/recurse.mk
+@@ -176,7 +176,7 @@ endif
+ 
+ ifdef ENABLE_CLANG_PLUGIN
+ # Only target rules use the clang plugin.
+-$(filter %/target %/target-objects,$(filter-out config/export config/host build/unix/stdc++compat/% build/clang-plugin/%,$(compile_targets))) security/rlbox/pre-compile media/libsoundtouch/src/pre-compile: build/clang-plugin/host build/clang-plugin/tests/target-objects
++$(filter %/target %/target-objects,$(filter-out config/export config/host build/unix/stdc++compat/% build/clang-plugin/%,$(compile_targets))) security/rlbox/pre-compile: build/clang-plugin/host build/clang-plugin/tests/target-objects
+ build/clang-plugin/tests/target-objects: build/clang-plugin/host
+ # clang-plugin tests require js-confdefs.h on js standalone builds and mozilla-config.h on
+ # other builds, because they are -include'd.
+@@ -194,8 +194,8 @@ endif
+ # Interdependencies that moz.build world don't know about yet for compilation.
+ # Note some others are hardcoded or "guessed" in recursivemake.py and emitter.py
+ ifdef MOZ_USING_WASM_SANDBOXING
+-dom/media/ogg/target-objects extensions/spellcheck/hunspell/glue/target-objects gfx/thebes/target-objects parser/expat/target-objects parser/htmlparser/target-objects gfx/ots/src/target-objects: security/rlbox/pre-compile
+-dom/media/target-objects dom/media/mediasink/target-objects: media/libsoundtouch/src/pre-compile
++security/rlbox/pre-compile: config/external/wasm2c_sandbox_compiler/host
++dom/media/ogg/target-objects extensions/spellcheck/hunspell/glue/target-objects gfx/thebes/target-objects parser/expat/target-objects parser/htmlparser/target-objects gfx/ots/src/target-objects dom/media/target-objects dom/media/mediasink/target-objects: security/rlbox/pre-compile
+ endif
+ 
+ # Most things are built during compile (target/host), but some things happen during export
+diff --git a/dom/media/RLBoxSoundTouch.cpp b/dom/media/RLBoxSoundTouch.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..844a736a803b850572ade2e2bc5156339ec85fab
+--- /dev/null
++++ b/dom/media/RLBoxSoundTouch.cpp
+@@ -0,0 +1,162 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "mozilla/Assertions.h"
++#include "RLBoxSoundTouch.h"
++
++using namespace rlbox;
++using namespace mozilla;
++using namespace soundtouch;
++
++RLBoxSoundTouch::RLBoxSoundTouch() {}
++
++bool RLBoxSoundTouch::Init() {
++#ifdef MOZ_WASM_SANDBOXING_SOUNDTOUCH
++  const bool success = mSandbox.create_sandbox(
++    /* shouldAbortOnFailure = */ false,
++    /* custom capacity = */ nullptr,
++    "rlbox_wasm2c_soundtouch");
++#else
++  const bool success = true;
++  mSandbox.create_sandbox();
++#endif
++
++  if (!success){
++    return false;
++  }
++
++  mTimeStretcher = mSandbox.invoke_sandbox_function(createSoundTouchObj);
++
++  // Allocate buffer in sandbox to receive samples.
++  mSampleBuffer = mSandbox.malloc_in_sandbox<AudioDataValue>(mSampleBufferSize);
++  MOZ_RELEASE_ASSERT(mSampleBuffer);
++  mCreated = true;
++  return true;
++}
++
++RLBoxSoundTouch::~RLBoxSoundTouch() {
++  if (mCreated) {
++    mSandbox.free_in_sandbox(mSampleBuffer);
++    mSandbox.invoke_sandbox_function(destroySoundTouchObj, mTimeStretcher);
++    mTimeStretcher = nullptr;
++    mSandbox.destroy_sandbox();
++  }
++}
++
++void RLBoxSoundTouch::setSampleRate(uint aRate) {
++  mSandbox.invoke_sandbox_function(SetSampleRate, mTimeStretcher, aRate);
++}
++
++void RLBoxSoundTouch::setChannels(uint aChannels) {
++  mChannels = aChannels;
++  mSandbox.invoke_sandbox_function(SetChannels, mTimeStretcher, aChannels);
++}
++
++void RLBoxSoundTouch::setPitch(double aPitch) {
++  mSandbox.invoke_sandbox_function(SetPitch, mTimeStretcher, aPitch);
++}
++
++void RLBoxSoundTouch::setSetting(int aSettingId, int aValue) {
++  mSandbox.invoke_sandbox_function(SetSetting, mTimeStretcher, aSettingId,
++                                   aValue);
++}
++
++void RLBoxSoundTouch::setTempo(double aTempo) {
++  mSandbox.invoke_sandbox_function(SetTempo, mTimeStretcher, aTempo);
++}
++
++void RLBoxSoundTouch::setRate(double aRate) {
++  mSandbox.invoke_sandbox_function(SetRate, mTimeStretcher, aRate);
++}
++
++uint RLBoxSoundTouch::numChannels() {
++  auto numChannels = mChannels;
++  mSandbox.invoke_sandbox_function(NumChannels, mTimeStretcher)
++      .copy_and_verify([numChannels](auto ch) {
++        MOZ_RELEASE_ASSERT(ch == numChannels, "Number of channels changed");
++      });
++  return mChannels;
++}
++
++tainted_soundtouch<uint> RLBoxSoundTouch::numSamples() {
++  return mSandbox.invoke_sandbox_function(NumSamples, mTimeStretcher);
++}
++
++tainted_soundtouch<uint> RLBoxSoundTouch::numUnprocessedSamples() {
++  return mSandbox.invoke_sandbox_function(NumUnprocessedSamples,
++                                          mTimeStretcher);
++}
++
++void RLBoxSoundTouch::putSamples(const AudioDataValue* aSamples,
++                                 uint aNumSamples) {
++  const CheckedInt<size_t> nrTotalSamples = numChannels() * aNumSamples;
++  MOZ_RELEASE_ASSERT(nrTotalSamples.isValid(), "Input buffer size overflow");
++
++  bool copied = false;
++  auto t_aSamples = copy_memory_or_grant_access(
++      mSandbox, aSamples, nrTotalSamples.value(), false, copied);
++
++  mSandbox.invoke_sandbox_function(PutSamples, mTimeStretcher, t_aSamples,
++                                   aNumSamples);
++
++  if (copied) {
++    mSandbox.free_in_sandbox(t_aSamples);
++  }
++}
++
++uint RLBoxSoundTouch::receiveSamples(AudioDataValue* aOutput,
++                                     uint aMaxSamples) {
++  // Check number of channels.
++  const CheckedInt<uint> channels = numChannels();
++  // Sanity check max samples.
++  const CheckedInt<uint> maxElements = channels * aMaxSamples;
++  MOZ_RELEASE_ASSERT(maxElements.isValid(), "Max number of elements overflow");
++
++  // Check mSampleBuffer size, and resize if required.
++  if (mSampleBufferSize < maxElements.value()) {
++    resizeSampleBuffer(maxElements.value());
++  }
++
++  auto numWrittenSamples =
++      mSandbox
++          .invoke_sandbox_function(ReceiveSamples, mTimeStretcher,
++                                   mSampleBuffer, aMaxSamples)
++          .copy_and_verify([aMaxSamples](uint written) {
++            MOZ_RELEASE_ASSERT(written <= aMaxSamples,
++                               "Number of samples exceeds max samples");
++            return written;
++          });
++
++  // Copy received elements from sandbox.
++  if (numWrittenSamples > 0) {
++    const CheckedInt<uint> numCopyElements = channels * numWrittenSamples;
++
++    MOZ_RELEASE_ASSERT(numCopyElements.isValid() &&
++                           numCopyElements.value() <= maxElements.value(),
++                       "Bad number of written elements");
++
++    // Get pointer to mSampleBuffer. RLBox ensures that we have at least
++    // numCopyElements elements.  We are just copying data values out. These
++    // values are untrusted but should only be interpreted as sound samples --
++    // so should, at worst, just sound weird.
++    auto* mSampleBuffer_ptr = mSampleBuffer.unverified_safe_pointer_because(
++        numCopyElements.value(),
++        "Pointer to buffer is within sandbox and has at least numCopyElements "
++        "elements.");
++    PodCopy(aOutput, mSampleBuffer_ptr, numCopyElements.value());
++  }
++
++  return numWrittenSamples;
++}
++
++void RLBoxSoundTouch::flush() {
++  return mSandbox.invoke_sandbox_function(Flush, mTimeStretcher);
++}
++
++void RLBoxSoundTouch::resizeSampleBuffer(uint aNewSize) {
++  mSandbox.free_in_sandbox(mSampleBuffer);
++  mSampleBufferSize = aNewSize;
++  mSampleBuffer = mSandbox.malloc_in_sandbox<AudioDataValue>(aNewSize);
++  MOZ_RELEASE_ASSERT(mSampleBuffer);
++}
+diff --git a/dom/media/RLBoxSoundTouch.h b/dom/media/RLBoxSoundTouch.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..55a9c86af79789d7c8c81191de60bb8fc3dce48a
+--- /dev/null
++++ b/dom/media/RLBoxSoundTouch.h
+@@ -0,0 +1,74 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef RLBOXSOUNDTOUCH_H_
++#define RLBOXSOUNDTOUCH_H_
++
++#include "RLBoxSoundTouchTypes.h"
++
++// Load general firefox configuration of RLBox
++#include "mozilla/rlbox/rlbox_config.h"
++
++#ifdef MOZ_WASM_SANDBOXING_SOUNDTOUCH
++// Include the generated header file so that we are able to resolve the symbols
++// in the wasm binary
++#  include "rlbox.wasm.h"
++#  define RLBOX_USE_STATIC_CALLS() rlbox_wasm2c_sandbox_lookup_symbol
++#  include "mozilla/rlbox/rlbox_wasm2c_sandbox.hpp"
++#else
++// Extra configuration for no-op sandbox
++#  define RLBOX_USE_STATIC_CALLS() rlbox_noop_sandbox_lookup_symbol
++#  include "mozilla/rlbox/rlbox_noop_sandbox.hpp"
++#endif
++
++#include "mozilla/rlbox/rlbox.hpp"
++#include "AudioStream.h"
++//  Use abort() instead of exception in SoundTouch.
++#define ST_NO_EXCEPTION_HANDLING 1
++#include "soundtouch/SoundTouchFactory.h"
++
++#if defined(WIN32)
++#if defined(BUILDING_SOUNDTOUCH)
++#define RLBOX_SOUNDTOUCH_API __declspec(dllexport)
++#else
++#define RLBOX_SOUNDTOUCH_API __declspec(dllimport)
++#endif
++#else
++#define RLBOX_SOUNDTOUCH_API __attribute__((visibility("default")))
++#endif
++
++namespace mozilla {
++
++class RLBoxSoundTouch {
++ public:
++  RLBoxSoundTouch();
++  bool Init();
++  ~RLBoxSoundTouch();
++
++  void setSampleRate(uint aRate);
++  void setChannels(uint aChannels);
++  void setPitch(double aPitch);
++  void setSetting(int aSettingId, int aValue);
++  void setTempo(double aTempo);
++  uint numChannels();
++  tainted_soundtouch<uint> numSamples();
++  tainted_soundtouch<uint> numUnprocessedSamples();
++  void setRate(double aRate);
++  void putSamples(const mozilla::AudioDataValue* aSamples, uint aNumSamples);
++  uint receiveSamples(mozilla::AudioDataValue* aOutput, uint aMaxSamples);
++  void flush();
++
++ private:
++  bool mCreated{false};
++  uint mChannels{0};
++  rlbox_sandbox_soundtouch mSandbox;
++  tainted_soundtouch<mozilla::AudioDataValue*> mSampleBuffer{nullptr};
++  uint mSampleBufferSize{1};
++  tainted_soundtouch<soundtouch::SoundTouch*> mTimeStretcher{nullptr};
++
++  void resizeSampleBuffer(uint aNewSize);
++};
++
++}  // namespace mozilla
++#endif
+diff --git a/dom/media/RLBoxSoundTouchTypes.h b/dom/media/RLBoxSoundTouchTypes.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..372fc1151930ee81c2bd77fa7046d58ba26cb617
+--- /dev/null
++++ b/dom/media/RLBoxSoundTouchTypes.h
+@@ -0,0 +1,34 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef RLBOXSOUNDTOUCHTYPES_H_
++#define RLBOXSOUNDTOUCHTYPES_H_
++
++#include "mozilla/rlbox/rlbox_types.hpp"
++
++#ifdef MOZ_WASM_SANDBOXING_SOUNDTOUCH
++namespace rlbox {
++class rlbox_wasm2c_sandbox;
++}
++using rlbox_soundtouch_sandbox_type = rlbox::rlbox_wasm2c_sandbox;
++#else
++using rlbox_soundtouch_sandbox_type = rlbox::rlbox_noop_sandbox;
++#endif
++
++using rlbox_sandbox_soundtouch =
++    rlbox::rlbox_sandbox<rlbox_soundtouch_sandbox_type>;
++template <typename T>
++using sandbox_callback_soundtouch =
++    rlbox::sandbox_callback<T, rlbox_soundtouch_sandbox_type>;
++template <typename T>
++using tainted_soundtouch = rlbox::tainted<T, rlbox_soundtouch_sandbox_type>;
++template <typename T>
++using tainted_opaque_soundtouch =
++    rlbox::tainted_opaque<T, rlbox_soundtouch_sandbox_type>;
++template <typename T>
++using tainted_volatile_soundtouch =
++    rlbox::tainted_volatile<T, rlbox_soundtouch_sandbox_type>;
++using rlbox::tainted_boolean_hint;
++
++#endif
+diff --git a/dom/media/mediasink/moz.build b/dom/media/mediasink/moz.build
+index bdc8041e834de6b715b2330b867ac6c3d6e13c61..92115c5a7f092ea263ab8408e9434179d6e01d0a 100644
+--- a/dom/media/mediasink/moz.build
++++ b/dom/media/mediasink/moz.build
+@@ -15,7 +15,7 @@ EXPORTS += [
+ ]
+ 
+ LOCAL_INCLUDES += [
+-    "!/media/libsoundtouch/src",
++    "!/security/rlbox",
+     "/dom/media",
+ ]
+ 
+diff --git a/dom/media/moz.build b/dom/media/moz.build
+index 28bbbf644297c5f13a5725bd27da9de0ee6e17be..70027f2a116305f37f88c686dad0a99bd5488b9f 100644
+--- a/dom/media/moz.build
++++ b/dom/media/moz.build
+@@ -208,6 +208,8 @@ EXPORTS += [
+     "PrincipalHandle.h",
+     "QueueObject.h",
+     "ReaderProxy.h",
++    "RLBoxSoundTouch.h",
++    "RLBoxSoundTouchTypes.h",
+     "SeekJob.h",
+     "SeekTarget.h",
+     "SelfRef.h",
+@@ -331,6 +333,7 @@ UNIFIED_SOURCES += [
+     "PictureInPictureWindow.cpp",
+     "QueueObject.cpp",
+     "ReaderProxy.cpp",
++    "RLBoxSoundTouch.cpp",
+     "SeekJob.cpp",
+     "TimeUnits.cpp",
+     "Tracing.cpp",
+@@ -372,7 +375,7 @@ EXTRA_JS_MODULES.media += [
+ ]
+ 
+ LOCAL_INCLUDES += [
+-    "!/media/libsoundtouch/src",
++    "!/security/rlbox",
+     "/caps",
+     "/docshell/base",
+     "/dom/base",
+diff --git a/media/libsoundtouch/moz-libsoundtouch.patch b/media/libsoundtouch/moz-libsoundtouch.patch
+index bb0d88ccd71538ff5ad53810f97c35638f2004a4..f3bf41df5cc9f5e774595300034bcb66818ad873 100644
+--- a/media/libsoundtouch/moz-libsoundtouch.patch
++++ b/media/libsoundtouch/moz-libsoundtouch.patch
+@@ -2,68 +2,90 @@ diff -u /src/AAFilter.cpp /src/AAFilter.cpp
+ --- /src/AAFilter.cpp
+ +++ /src/AAFilter.cpp
+ @@ -42,7 +42,7 @@
+- 
++
+  using namespace soundtouch;
+- 
++
+ -#define PI       3.14159265358979323846
+ +#define PI       M_PI
+  #define TWOPI    (2 * PI)
+- 
++
+  // define this to save AA filter coefficients to a file
+ diff -u /src/FIRFilter.cpp /src/FIRFilter.cpp
+ --- /src/FIRFilter.cpp
+ +++ /src/FIRFilter.cpp
+ @@ -282,10 +282,11 @@ void * FIRFilter::operator new(size_t)
+- 
++
+  FIRFilter * FIRFilter::newInstance()
+  {
+ +#if defined(SOUNDTOUCH_ALLOW_MMX) || defined(SOUNDTOUCH_ALLOW_SSE)
+      uint uExtensions;
+- 
++
+      uExtensions = detectCPUextensions();
+ -    (void)uExtensions;
+ +#endif
+- 
++
+      // Check if MMX/SSE instruction set extensions supported by CPU
+- 
++
+ diff -u /src/STTypes.h /src/STTypes.h
+ --- /src/STTypes.h
+ +++ /src/STTypes.h
+-@@ -47,11 +47,7 @@ typedef unsigned long   ulong;
++@@ -47,11 +47,17 @@ typedef unsigned long   ulong;
+  #define SOUNDTOUCH_ALIGN_POINTER_16(x)      ( ( (ulongptr)(x) + 15 ) & ~(ulongptr)15 )
+- 
+- 
++
++
+ -#if (defined(__GNUC__) && !defined(ANDROID))
+ -    // In GCC, include soundtouch_config.h made by config scritps.
+ -    // Skip this in Android compilation that uses GCC but without configure scripts.
+ -    #include "soundtouch_config.h"
+ -#endif
+ +#include "soundtouch_config.h"
+- 
+- 
+++
+++#if defined(WIN32)
+++#if defined(BUILDING_SOUNDTOUCH)
+++#define SOUNDTOUCH_API __declspec(dllexport)
+++#else
+++#define SOUNDTOUCH_API __declspec(dllimport)
+++#endif
+++#else
+++#define SOUNDTOUCH_API
+++#endif
++
++
+  namespace soundtouch
++diff -u /src/SoundTouch.h /src/SoundTouch.h
++--- /src/SoundTouch.h
+++++ /src/SoundTouch.h
++@@ -168,7 +168,7 @@
++ /// = 3524 samples
++ #define SETTING_INITIAL_LATENCY             8
++
++-class SoundTouch : public FIFOProcessor
+++class SOUNDTOUCH_API SoundTouch : public FIFOProcessor
++ {
++ private:
++     class RateTransposer *pRateTransposer;
+ diff -u /src/TDStretch.cpp /src/TDStretch.cpp
+ --- /src/TDStretch.cpp
+ +++ /src/TDStretch.cpp
+ @@ -750,10 +750,11 @@ void * TDStretch::operator new(size_t)
+- 
++
+  TDStretch * TDStretch::newInstance()
+  {
+ +#if defined(SOUNDTOUCH_ALLOW_MMX) || defined(SOUNDTOUCH_ALLOW_SSE)
+      uint uExtensions;
+- 
++
+      uExtensions = detectCPUextensions();
+ -    (void)uExtensions;
+ +#endif
+- 
++
+      // Check if MMX/SSE instruction set extensions supported by CPU
+- 
++
+ diff -u /src/cpu_detect_x86.cpp /src/cpu_detect_x86.cpp
+ --- /src/cpu_detect_x86.cpp
+ +++ /src/cpu_detect_x86.cpp
+ @@ -37,9 +37,8 @@
+- 
+- 
++
++
+  #if defined(SOUNDTOUCH_ALLOW_X86_OPTIMIZATIONS)
+ -
+ -   #if defined(__GNUC__) && defined(__i386__)
+@@ -94,9 +116,9 @@ diff -u /src/cpu_detect_x86.cpp /src/cpu_detect_x86.cpp
+      && defined(SOUNDTOUCH_ALLOW_X86_OPTIMIZATIONS)
+      return 0x19 & ~_dwDisabledISA;
+ @@ -89,18 +96,7 @@ uint detectCPUextensions(void)
+- 
++
+      uint res = 0;
+- 
++
+ -#if defined(__GNUC__)
+ -    // GCC version of cpuid. Requires GCC 4.3.0 or later for __cpuid intrinsic support.
+ -    uint eax, ebx, ecx, edx;  // unsigned int is the standard type. uint is defined by the compiler and not guaranteed to be portable.
+@@ -123,7 +145,7 @@ diff -u /src/cpu_detect_x86.cpp /src/cpu_detect_x86.cpp
+ +
+ +    // Check if no cpuid support.
+ +    if (!__get_cpuid (1, &eax, &ebx, &ecx, &edx)) return 0; // always disable extensions.
+- 
++
+ +    if (edx & bit_MMX)  res = res | SUPPORT_MMX;
+ +    if (edx & bit_SSE)  res = res | SUPPORT_SSE;
+ +    if (edx & bit_SSE2) res = res | SUPPORT_SSE2;
+@@ -131,14 +153,14 @@ diff -u /src/cpu_detect_x86.cpp /src/cpu_detect_x86.cpp
+ +    // Compatible with GCC but no cpuid.h.
+ +    return 0;
+  #endif
+- 
++
+      return res & ~_dwDisabledISA;
+ diff -u /src/sse_optimized.cpp /src/sse_optimized.cpp
+ --- /src/sse_optimized.cpp
+ +++ /src/sse_optimized.cpp
+ @@ -60,7 +60,13 @@ using namespace soundtouch;
+  //////////////////////////////////////////////////////////////////////////////
+- 
++
+  #include "TDStretch.h"
+ +
+ +#ifdef SOUNDTOUCH_WASM_SIMD
+@@ -148,5 +170,5 @@ diff -u /src/sse_optimized.cpp /src/sse_optimized.cpp
+ +#endif
+ +
+  #include <math.h>
+- 
++
+  // Calculates cross correlation of two buffers
+diff --git a/media/libsoundtouch/moz.yaml b/media/libsoundtouch/moz.yaml
+index ad99c2e74a1aafe30e5c9d4316ff0c3a043bb606..b7e60fb728ebbb314cf2a272d2e073ee351f198f 100644
+--- a/media/libsoundtouch/moz.yaml
++++ b/media/libsoundtouch/moz.yaml
+@@ -52,7 +52,7 @@ vendoring:
+   keep:
+     - AUTHORS
+     - clear-lf.sh
+-    - src/RLBoxSoundTouch*
++    - src/RLBoxSoundTouchFactory.*
+     - src/SoundTouchFactory.*
+     - src/soundtouch_config.h
+     - src/soundtouch_perms.h
+diff --git a/media/libsoundtouch/src/RLBoxSoundTouch.h b/media/libsoundtouch/src/RLBoxSoundTouch.h
+index bf0067cc2ef5eb5815891cf8dd252dc1f748c182..55a9c86af79789d7c8c81191de60bb8fc3dce48a 100644
+--- a/media/libsoundtouch/src/RLBoxSoundTouch.h
++++ b/media/libsoundtouch/src/RLBoxSoundTouch.h
+@@ -9,13 +9,11 @@
+ 
+ // Load general firefox configuration of RLBox
+ #include "mozilla/rlbox/rlbox_config.h"
+-#undef RLBOX_WASM2C_MODULE_NAME
+-#define RLBOX_WASM2C_MODULE_NAME rlboxsoundtouch
+ 
+ #ifdef MOZ_WASM_SANDBOXING_SOUNDTOUCH
+ // Include the generated header file so that we are able to resolve the symbols
+ // in the wasm binary
+-#  include "rlboxsoundtouch.wasm.h"
++#  include "rlbox.wasm.h"
+ #  define RLBOX_USE_STATIC_CALLS() rlbox_wasm2c_sandbox_lookup_symbol
+ #  include "mozilla/rlbox/rlbox_wasm2c_sandbox.hpp"
+ #else
+@@ -44,36 +42,21 @@ namespace mozilla {
+ 
+ class RLBoxSoundTouch {
+  public:
+-  RLBOX_SOUNDTOUCH_API
+   RLBoxSoundTouch();
+-  RLBOX_SOUNDTOUCH_API
+   bool Init();
+-  RLBOX_SOUNDTOUCH_API
+   ~RLBoxSoundTouch();
+ 
+-  RLBOX_SOUNDTOUCH_API
+   void setSampleRate(uint aRate);
+-  RLBOX_SOUNDTOUCH_API
+   void setChannels(uint aChannels);
+-  RLBOX_SOUNDTOUCH_API
+   void setPitch(double aPitch);
+-  RLBOX_SOUNDTOUCH_API
+   void setSetting(int aSettingId, int aValue);
+-  RLBOX_SOUNDTOUCH_API
+   void setTempo(double aTempo);
+-  RLBOX_SOUNDTOUCH_API
+   uint numChannels();
+-  RLBOX_SOUNDTOUCH_API
+   tainted_soundtouch<uint> numSamples();
+-  RLBOX_SOUNDTOUCH_API
+   tainted_soundtouch<uint> numUnprocessedSamples();
+-  RLBOX_SOUNDTOUCH_API
+   void setRate(double aRate);
+-  RLBOX_SOUNDTOUCH_API
+   void putSamples(const mozilla::AudioDataValue* aSamples, uint aNumSamples);
+-  RLBOX_SOUNDTOUCH_API
+   uint receiveSamples(mozilla::AudioDataValue* aOutput, uint aMaxSamples);
+-  RLBOX_SOUNDTOUCH_API
+   void flush();
+ 
+  private:
+@@ -84,7 +67,6 @@ class RLBoxSoundTouch {
+   uint mSampleBufferSize{1};
+   tainted_soundtouch<soundtouch::SoundTouch*> mTimeStretcher{nullptr};
+ 
+-  RLBOX_SOUNDTOUCH_API
+   void resizeSampleBuffer(uint aNewSize);
+ };
+ 
+diff --git a/media/libsoundtouch/src/RLBoxSoundTouchFactory.h b/media/libsoundtouch/src/RLBoxSoundTouchFactory.h
+index fe1332e01fa4c44403af4a863da08a8116c04833..97f322ba58b8d6861df5b9a34f00685b24f3b983 100644
+--- a/media/libsoundtouch/src/RLBoxSoundTouchFactory.h
++++ b/media/libsoundtouch/src/RLBoxSoundTouchFactory.h
+@@ -8,19 +8,31 @@
+ 
+ extern "C" {
+ 
++SOUNDTOUCH_API
+ void SetSampleRate(soundtouch::SoundTouch* mTimeStretcher, uint srate);
++SOUNDTOUCH_API
+ void SetChannels(soundtouch::SoundTouch* mTimeStretcher, uint numChannels);
++SOUNDTOUCH_API
+ void SetPitch(soundtouch::SoundTouch* mTimeStretcher, double newPitch);
++SOUNDTOUCH_API
+ void SetSetting(soundtouch::SoundTouch* mTimeStretcher, int settingId,
+                 int value);
++SOUNDTOUCH_API
+ void SetTempo(soundtouch::SoundTouch* mTimeStretcher, double newTempo);
++SOUNDTOUCH_API
+ void SetRate(soundtouch::SoundTouch* mTimeStretcher, double newRate);
++SOUNDTOUCH_API
+ uint NumChannels(soundtouch::SoundTouch* mTimeStretcher);
++SOUNDTOUCH_API
+ uint NumSamples(soundtouch::SoundTouch* mTimeStretcher);
++SOUNDTOUCH_API
+ uint NumUnprocessedSamples(soundtouch::SoundTouch* mTimeStretcher);
++SOUNDTOUCH_API
+ void PutSamples(soundtouch::SoundTouch* mTimeStretcher,
+                 const soundtouch::SAMPLETYPE* samples, uint numSamples);
++SOUNDTOUCH_API
+ uint ReceiveSamples(soundtouch::SoundTouch* mTimeStretcher,
+                     soundtouch::SAMPLETYPE* output, uint maxSamples);
++SOUNDTOUCH_API
+ void Flush(soundtouch::SoundTouch* mTimeStretcher);
+ }
+diff --git a/media/libsoundtouch/src/STTypes.h b/media/libsoundtouch/src/STTypes.h
+index 8772f3a5f4cb7f3dd3a9a2d66bff7ed294bab917..bde988deabf166093b45cc47b221457b568c97ab 100644
+--- a/media/libsoundtouch/src/STTypes.h
++++ b/media/libsoundtouch/src/STTypes.h
+@@ -49,6 +49,15 @@ typedef unsigned long   ulong;
+ 
+ #include "soundtouch_config.h"
+ 
++#if defined(WIN32)
++#  if defined(BUILDING_SOUNDTOUCH)
++#    define SOUNDTOUCH_API __declspec(dllexport)
++#  else
++#    define SOUNDTOUCH_API __declspec(dllimport)
++#  endif
++#else
++#  define SOUNDTOUCH_API
++#endif
+ 
+ namespace soundtouch
+ {
+diff --git a/media/libsoundtouch/src/SoundTouch.h b/media/libsoundtouch/src/SoundTouch.h
+index 22bf2ec82f96b1330bd525031156b93f2ca703bf..8a4592d7e303cd94995bea4ccd2d175e5a31bc36 100644
+--- a/media/libsoundtouch/src/SoundTouch.h
++++ b/media/libsoundtouch/src/SoundTouch.h
+@@ -165,7 +165,7 @@ namespace soundtouch
+ #define SETTING_INITIAL_LATENCY             8
+ 
+ 
+-class SoundTouch : public FIFOProcessor
++class SOUNDTOUCH_API SoundTouch : public FIFOProcessor
+ {
+ private:
+     /// Rate transposer class instance
+diff --git a/media/libsoundtouch/src/SoundTouchFactory.cpp b/media/libsoundtouch/src/SoundTouchFactory.cpp
+index 1d70d74a78982958a754f6da9ccd7a801f893fdf..e94c7c53365b673874639892b8e77e46b0a7e7e2 100644
+--- a/media/libsoundtouch/src/SoundTouchFactory.cpp
++++ b/media/libsoundtouch/src/SoundTouchFactory.cpp
+@@ -7,12 +7,14 @@
+ extern "C" namespace soundtouch
+ {
+ 
++SOUNDTOUCH_API
+ soundtouch::SoundTouch*
+ createSoundTouchObj()
+ {
+   return new soundtouch::SoundTouch();
+ }
+ 
++SOUNDTOUCH_API
+ void
+ destroySoundTouchObj(soundtouch::SoundTouch* aObj)
+ {
+diff --git a/media/libsoundtouch/src/SoundTouchFactory.h b/media/libsoundtouch/src/SoundTouchFactory.h
+index 42408c9777ed3d75a37cf313e026db6ece6f1849..2bdd2e3fe6a09605ec386c2e9a77af2b31e5a6b8 100644
+--- a/media/libsoundtouch/src/SoundTouchFactory.h
++++ b/media/libsoundtouch/src/SoundTouchFactory.h
+@@ -11,9 +11,11 @@
+ 
+ extern "C" namespace soundtouch
+ {
++SOUNDTOUCH_API
+ soundtouch::SoundTouch*
+ createSoundTouchObj();
+ 
++SOUNDTOUCH_API
+ void
+ destroySoundTouchObj(soundtouch::SoundTouch* aObj);
+ }
+diff --git a/media/libsoundtouch/src/moz.build b/media/libsoundtouch/src/moz.build
+index 34e46d219c7673560c4fb3eef9da791627ff8cfa..dcb45d299c49de6b7c00485db2e2a6a855952a12 100644
+--- a/media/libsoundtouch/src/moz.build
++++ b/media/libsoundtouch/src/moz.build
+@@ -2,10 +2,7 @@
+ # License, v. 2.0. If a copy of the MPL was not distributed with this
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+-EXPORTS += [
+-    "RLBoxSoundTouch.h",
+-    "RLBoxSoundTouchTypes.h",
+-]
++include("sources.mozbuild")
+ 
+ EXPORTS.soundtouch += [
+     'FIFOSamplePipe.h',
+@@ -16,100 +13,28 @@ EXPORTS.soundtouch += [
+     'STTypes.h',
+ ]
+ 
+-LOCAL_INCLUDES += ["!/security/rlbox"]
+-
+-LOCAL_INCLUDES += [
+-    "/third_party/simde/",
+-    "/third_party/wasm2c/wasm2c/",
+-]
+-
+-SOURCES += ["RLBoxSoundTouch.cpp"]
+-# Some xpcom things are #included indirectly (but not actually used), and
+-# it's simpler to set MOZILLA_INTERNAL_API to make it compile than to
+-# disentangle the whole thing.
+-SOURCES["RLBoxSoundTouch.cpp"].flags += ["-DMOZILLA_INTERNAL_API"]
+-
+-if CONFIG["MOZ_WASM_SANDBOXING_SOUNDTOUCH"]:
+-    include("/security/rlbox/rlbox.mozbuild")
+-
+-    # Disabling Segue as other rlboxed libraries (the non-GPL rlboxed libraries)
+-    # use Segue under the assumption that they have exclusive use of the segment
+-    # register. This assumption speeds up the rlboxed libraries significantly.
+-    # However, it does mean that the below rlboxed library can either avoid
+-    # Segue or use Segue with non-exclusive segment use. We opt for disabling
+-    # Segue since Segue with non-exclusive segment use can introduce some extra
+-    # costs when invoking functions in the library.
+-    RLBoxLibrary("rlboxsoundtouch", use_segue=False)
+-
+-    DEFINES["WASM_RT_GROW_FAILED_CRASH"] = True
+-
+-    SOURCES += [
+-        "/config/external/rlbox_wasm2c_sandbox/rlbox_wasm2c_thread_locals.cpp",
+-        "/third_party/rlbox_wasm2c_sandbox/src/wasm2c_rt_mem.c",
+-        "/third_party/rlbox_wasm2c_sandbox/src/wasm2c_rt_minwasi.c",
+-    ]
+-    if CONFIG['OS_ARCH'] != 'WINNT':
+-        OS_LIBS += ["m"]
+-
+-    if CONFIG["MOZ_SAMPLE_TYPE_FLOAT32"]:
+-        WASM_DEFINES["MOZ_SAMPLE_TYPE_FLOAT32"] = 1
++UNIFIED_SOURCES += soundtouch_sources
+ 
+-        # Clang older than version 14 does not have the necessary
+-        # WASMSIMD intrinsics, so we disable SoundTouch WASMSIMD.
+-        # See Bug 1851301
+-        if int(CONFIG["WASM_CC_VERSION"].split(".")[0]) > 13:
+-            WASM_SOURCES += ['sse_optimized.cpp']
+-
+-            WASM_DEFINES["SOUNDTOUCH_ALLOW_SSE"] = 1
+-            WASM_DEFINES["SOUNDTOUCH_WASM_SIMD"] = 1
+-            WASM_DEFINES["SIMDE_ENABLE_NATIVE_ALIASES"] = 1
+-
+-    soundtouch_sources = WASM_SOURCES
+-    soundtouch_defines = WASM_DEFINES
+-
+-else:
+-    SOURCES += ["/config/external/rlbox/rlbox_thread_locals.cpp"]
+-    if CONFIG['INTEL_ARCHITECTURE']:
+-        if CONFIG['MOZ_SAMPLE_TYPE_FLOAT32']:
+-            SOURCES += ['sse_optimized.cpp']
+-            SOURCES['sse_optimized.cpp'].flags += CONFIG['SSE2_FLAGS']
+-        else:
+-            SOURCES += ['mmx_optimized.cpp']
+-            SOURCES['mmx_optimized.cpp'].flags += CONFIG['MMX_FLAGS']
++LOCAL_INCLUDES += ["!/security/rlbox"]
+ 
+-    if CONFIG['OS_ARCH'] != 'WINNT':
+-        # GCC/Clang require permissions to be explicitly set for the soundtouch
+-        # header.
+-        CXXFLAGS += ['-include', SRCDIR + '/soundtouch_perms.h']
++if CONFIG['INTEL_ARCHITECTURE']:
++    if CONFIG['MOZ_SAMPLE_TYPE_FLOAT32']:
++        SOURCES += ['sse_optimized.cpp']
++        SOURCES['sse_optimized.cpp'].flags += CONFIG['SSE2_FLAGS']
+     else:
+-        # Windows need alloca renamed to _alloca
+-        DEFINES['alloca'] = '_alloca'
++        SOURCES += ['mmx_optimized.cpp']
++        SOURCES['mmx_optimized.cpp'].flags += CONFIG['MMX_FLAGS']
+ 
+-    soundtouch_sources = UNIFIED_SOURCES
+-    soundtouch_defines = DEFINES
+-
+-soundtouch_sources += [
+-    'AAFilter.cpp',
+-    'cpu_detect_x86.cpp',
+-    'FIFOSampleBuffer.cpp',
+-    'FIRFilter.cpp',
+-    'InterpolateCubic.cpp',
+-    'InterpolateLinear.cpp',
+-    'InterpolateShannon.cpp',
+-    'RateTransposer.cpp',
+-    'RLBoxSoundTouchFactory.cpp',
+-    'SoundTouch.cpp',
+-    'SoundTouchFactory.cpp',
+-    'TDStretch.cpp',
+-]
+-
+-for k, v in (
+-    ('BUILDING_SOUNDTOUCH', 1),
+-    # Use abort() instead of exception in SoundTouch.
+-    ('ST_NO_EXCEPTION_HANDLING', 1)
+-):
+-    soundtouch_defines[k] = v
++if CONFIG['OS_ARCH'] != 'WINNT':
++    # GCC/Clang require permissions to be explicitly set for the soundtouch
++    # header.
++    CXXFLAGS += ['-include', SRCDIR + '/soundtouch_perms.h']
++else:
++    # Windows need alloca renamed to _alloca
++    DEFINES['alloca'] = '_alloca'
+ 
++for k, v in soundtouch_defines:
++    DEFINES[k] = v
+ 
+ # We allow warnings for third-party code that can be updated from upstream.
+ AllowCompilerWarnings()
+diff --git a/media/libsoundtouch/src/sources.mozbuild b/media/libsoundtouch/src/sources.mozbuild
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d98a77b9ea4ef6a8e653836b062789d94b5676e
+--- /dev/null
++++ b/media/libsoundtouch/src/sources.mozbuild
+@@ -0,0 +1,26 @@
++# -*- Mode: python; indent-tabs-mode: nil; tab-width: 40 -*-
++# vim: set filetype=python:
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++soundtouch_sources = [
++    'AAFilter.cpp',
++    'cpu_detect_x86.cpp',
++    'FIFOSampleBuffer.cpp',
++    'FIRFilter.cpp',
++    'InterpolateCubic.cpp',
++    'InterpolateLinear.cpp',
++    'InterpolateShannon.cpp',
++    'RateTransposer.cpp',
++    'RLBoxSoundTouchFactory.cpp',
++    'SoundTouch.cpp',
++    'SoundTouchFactory.cpp',
++    'TDStretch.cpp',
++]
++
++soundtouch_defines = [
++    ('BUILDING_SOUNDTOUCH', 1),
++    # Use abort() instead of exception in SoundTouch.
++    ('ST_NO_EXCEPTION_HANDLING', 1)
++]
+diff --git a/security/rlbox/moz.build b/security/rlbox/moz.build
+index 64545f550773d2887987ae580953349e4164befd..aa48624bfd0fdb2672b0e0cfdc9a712927e3a998 100644
+--- a/security/rlbox/moz.build
++++ b/security/rlbox/moz.build
+@@ -2,9 +2,10 @@
+ # License, v. 2.0. If a copy of the MPL was not distributed with this
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+-include("rlbox.mozbuild")
+-
+-RLBoxLibrary("rlbox")
++WASM_SOURCES += [
++    "/memory/mozalloc/mozalloc.cpp",
++    "/third_party/rlbox_wasm2c_sandbox/c_src/wasm2c_sandbox_wrapper.c",
++]
+ 
+ LOCAL_INCLUDES += [
+     "/third_party/simde/",
+@@ -15,13 +16,51 @@ EXPORTS += [
+     "/third_party/wasm2c/wasm2c/wasm-rt.h",
+ ]
+ 
++SOURCES += [
++    "!rlbox.wasm.c",
++    "/third_party/wasm2c/wasm2c/wasm-rt-impl.c",
++    "/third_party/wasm2c/wasm2c/wasm-rt-mem-impl.c",
++]
++
++# Configuration for the wasm2c runtime used by RLBox
++
++# Enable SIMD autovectorization
++WASM_CXXFLAGS += ["-msimd128"]
++
++# Use a mmap style allocation
++DEFINES["WASM_RT_USE_MMAP"] = 1
++
++# Don't use internal signal handler as Firefox already provides one
++DEFINES["WASM_RT_SKIP_SIGNAL_RECOVERY"] = 1
++
++# We provide a custom trap handler that calls MOZ_CRASH
++DEFINES["WASM_RT_TRAP_HANDLER"] = "moz_wasm2c_trap_handler"
++
++# Don't limit the nested call depth
++DEFINES["WASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION"] = 1
++
++# Configure the wasm runtime to invoke a callback when a Wasm memory growth
++# fails inside the sandbox. This information is used to annotate crash reports.
++DEFINES["WASM_RT_GROW_FAILED_HANDLER"] = "moz_wasm2c_memgrow_failed"
++
++
+ FINAL_LIBRARY = "xul"
+ 
+ # Allow compiler warnings both in wasm compiles (because they're third-party
+ # libraries), and C compiles (because they're code generated by wasm2c).
+ AllowCompilerWarnings()
+ 
++SOURCES["!rlbox.wasm.c"].flags += [
++    "-Wno-unused",
++]
++
+ WASM_DEFINES["MOZILLA_CLIENT"] = True
++WASM_DEFINES["_WASI_EMULATED_PROCESS_CLOCKS"] = True
++WASM_DEFINES["MOZ_IN_WASM_SANDBOX"] = True
++if CONFIG["ENABLE_CLANG_PLUGIN"]:
++    WASM_DEFINES["MOZ_CLANG_PLUGIN"] = True
++
++SANDBOXED_WASM_LIBRARY_NAME = "rlbox.wasm"
+ 
+ if CONFIG["MOZ_WASM_SANDBOXING_HUNSPELL"]:
+     include("/extensions/spellcheck/hunspell/src/sources.mozbuild")
+@@ -62,3 +101,33 @@ if CONFIG["MOZ_WASM_SANDBOXING_WOFF2"]:
+     include("/modules/woff2/sources.mozbuild")
+     WASM_SOURCES += ["/modules/woff2/" + s for s in woff2_sources]
+     LOCAL_INCLUDES += ["/modules/woff2/include"]
++
++if CONFIG["MOZ_WASM_SANDBOXING_SOUNDTOUCH"]:
++    include("/media/libsoundtouch/src/sources.mozbuild")
++    WASM_SOURCES += ["/media/libsoundtouch/src/" + s for s in soundtouch_sources]
++
++    # Only enable SIMD if Float32 is supported
++    if CONFIG["MOZ_SAMPLE_TYPE_FLOAT32"]:
++        WASM_DEFINES["MOZ_SAMPLE_TYPE_FLOAT32"] = 1
++
++        # Enable SoundTouch SSE optimized intrinsics
++        WASM_SOURCES += ["/media/libsoundtouch/src/sse_optimized.cpp"]
++        WASM_DEFINES["SOUNDTOUCH_ALLOW_SSE"] = 1
++
++        # Enables SIMD-everywhere to map SSE intrinsics to WASMSIMD intrinsics
++        WASM_DEFINES["SOUNDTOUCH_WASM_SIMD"] = 1
++        WASM_DEFINES["SIMDE_ENABLE_NATIVE_ALIASES"] = 1
++
++    for k, v in soundtouch_defines:
++        WASM_DEFINES[k] = v
++
++    LOCAL_INCLUDES += ["/media/libsoundtouch"]
++
++# Ideally we'd also list rlbox.wasm.h as an output, but that would put the
++# generation in export rather than pre-compile, and we prefer the latter.
++GeneratedFile(
++    "rlbox.wasm.c",
++    script="/config/wasm2c.py",
++    entry_point="wasm2c",
++    inputs=["!/dist/host/bin/wasm2c" + CONFIG["HOST_BIN_SUFFIX"], "!rlbox.wasm"],
++)
+diff --git a/toolkit/moz.configure b/toolkit/moz.configure
+index 593f8b9b9cfc8ed24fc10cb854eca5893636b6f1..122a3bdefb6d4dfdcd1fa9e575cd463be76c43d1 100644
+--- a/toolkit/moz.configure
++++ b/toolkit/moz.configure
+@@ -2828,7 +2828,7 @@ def wasm_sandboxing_libraries():
+ @depends(dependable(wasm_sandboxing_libraries), build_project, target)
+ def default_wasm_sandboxing_libraries(libraries, build_project, target):
+     if build_project != "tools/rusttests" and target.endianness == "little":
+-        non_default_libs = {}
++        non_default_libs = {"soundtouch"}
+ 
+         return tuple(l for l in libraries if l not in non_default_libs)
+ 

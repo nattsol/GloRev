@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: building on a Mac with Apple's ld-classic linker
+
+Excluded: --enable-linker=ld-classic support in toolchain.configure, the
+  wasm2c parser change (std::optional::value() is unavailable when host
+  tools are built on a Mac for an old target), extra @executable_path run
+  paths for the main executable and pingsender (Momiji's own binaries
+  carry Mozilla's @executable_path run path as well, so these add
+  nothing), and the http3server test binary's run path. All of these
+  concern a macOS build host; our recipe cross-compiles on linux with
+  Mozilla's clang and lld.
+Restore-if: the project ever builds on a Mac host with Xcode 15 or later.
+Origin: Momiji commit 2f997ded7351.
+---
+ browser/app/moz.build                             |  1 +
+ build/moz.configure/toolchain.configure           | 24 +++++++++++++++++---
+ netwerk/test/http3server/moz.build                |  7 +++---
+ third_party/wasm2c/src/wast-parser.cc             |  2 +-
+ toolkit/components/telemetry/pingsender/moz.build |  2 ++
+ 5 files changed, 28 insertions(+), 8 deletions(-)
+
+diff --git a/browser/app/moz.build b/browser/app/moz.build
+index 73305535046a6a7b19bc3a2cda9f2d891b84328d..1733b2d40afe130a104ce3625c3f7eff15480349 100644
+--- a/browser/app/moz.build
++++ b/browser/app/moz.build
+@@ -126,6 +126,7 @@ if CONFIG["OS_ARCH"] == "Darwin":
+     OS_LIBS += [
+         "-framework CoreFoundation",
+     ]
++    LDFLAGS += ["-Wl,-rpath,@executable_path/./"]
+ 
+ if CONFIG["MOZ_SANDBOX"] and CONFIG["OS_ARCH"] == "WINNT":
+     # For sandbox includes and the include dependencies those have
+diff --git a/build/moz.configure/toolchain.configure b/build/moz.configure/toolchain.configure
+index 6c6040abec67a352ef549e839ad9e41220c1529c..8d3956f0a30f70a83abdc88923eda72d5359f99f 100644
+--- a/build/moz.configure/toolchain.configure
++++ b/build/moz.configure/toolchain.configure
+@@ -1792,7 +1792,7 @@ def select_linker_tmpl(host_or_target):
+ 
+         def is_valid_linker(linker):
+             if target.kernel == "Darwin":
+-                valid_linkers = ("ld64", "lld")
++                valid_linkers = ("ld64", "ld-classic", "lld")
+             else:
+                 valid_linkers = ("bfd", "gold", "lld", "mold")
+             if linker in valid_linkers:
+@@ -1813,6 +1813,21 @@ def select_linker_tmpl(host_or_target):
+             # Generate the compiler flag
+             if linker == "ld64":
+                 linker_flag = ["-fuse-ld=ld"]
++            elif linker == "ld-classic":
++                linker_path = os.environ.get("DARWIN_LD_CLASSIC")
++                if not linker_path:
++                    linker_path = shutil.which("ld-classic")
++                if not linker_path:
++                    xcrun = shutil.which("xcrun")
++                    if xcrun:
++                        retcode, stdout, _ = get_cmd_output(
++                            xcrun, "--find", "ld-classic"
++                        )
++                        if retcode == 0:
++                            linker_path = stdout.strip()
++                if not linker_path:
++                    return None
++                linker_flag = ["-fuse-ld=" + linker_path]
+             elif linker:
+                 linker_flag = ["-fuse-ld=" + linker]
+             else:
+@@ -1831,7 +1846,7 @@ def select_linker_tmpl(host_or_target):
+             # ensure consistent output.
+             env["LC_ALL"] = "C"
+             retcode, stdout, stderr = get_cmd_output(*cmd, env=env)
+-            if retcode == 1 and "Logging ld64 options" in stderr:
++            if retcode == 1 and "unknown options" in stderr:
+                 kind = "ld64"
+ 
+             elif retcode != 0:
+@@ -1897,7 +1912,10 @@ def select_linker_tmpl(host_or_target):
+             die("--enable-stdcxx-compat is not compatible with the gold linker")
+ 
+         # If an explicit linker was given, error out if what we found is different.
+-        if linker and not linker.startswith(result.KIND):
++        if linker and not (
++            linker.startswith(result.KIND)
++            or (linker == "ld-classic" and result.KIND == "ld64")
++        ):
+             die("Could not use {} as linker".format(linker))
+ 
+         return result
+diff --git a/netwerk/test/http3server/moz.build b/netwerk/test/http3server/moz.build
+index e80564c9d0ec7ff9feacd36b53781ec3376b47ec..02ba4cc7bf8f43b1f41ba20687b3ed1287da189b 100644
+--- a/netwerk/test/http3server/moz.build
++++ b/netwerk/test/http3server/moz.build
+@@ -7,10 +7,9 @@ if CONFIG["COMPILE_ENVIRONMENT"]:
+         "http3server",
+     ]
+ 
+-# Ideally, the build system would set @rpath to be @executable_path as
+-# a default for this executable so that this addition to LDFLAGS would not be
+-# needed here. Bug 1772575 is filed to implement that.
+-if CONFIG["OS_ARCH"] == "Darwin":
++# Apple's ld-classic cannot emit the LC_RPATH load command used here. The
++# legacy macOS build locates bundled libraries through DYLD_LIBRARY_PATH.
++if CONFIG["OS_ARCH"] == "Darwin" and not CONFIG["MOZ_LEGACY_MACOS"]:
+     LDFLAGS += ["-Wl,-rpath,@executable_path"]
+ 
+ if CONFIG["MOZ_SYSTEM_NSS"]:
+diff --git a/third_party/wasm2c/src/wast-parser.cc b/third_party/wasm2c/src/wast-parser.cc
+index e3606b7c7a066763dd22d2e525134cd8b42cea98..80635cbd217ff4f3f41913849a096d62bcd287a6 100644
+--- a/third_party/wasm2c/src/wast-parser.cc
++++ b/third_party/wasm2c/src/wast-parser.cc
+@@ -3746,7 +3746,7 @@ void WastParser::TokenQueue::pop_front() {
+ 
+ const Token& WastParser::TokenQueue::at(size_t n) const {
+   assert(n <= 1);
+-  return tokens[i ^ static_cast<bool>(n)].value();
++  return *tokens[i ^ static_cast<bool>(n)];
+ }
+ 
+ const Token& WastParser::TokenQueue::front() const {
+diff --git a/toolkit/components/telemetry/pingsender/moz.build b/toolkit/components/telemetry/pingsender/moz.build
+index 8ffee8b6dc80d9c558645027ec1912cfd08cfbf3..d83fc4e141f3a2c8c5f53d6bfa6843bf676c0a75 100644
+--- a/toolkit/components/telemetry/pingsender/moz.build
++++ b/toolkit/components/telemetry/pingsender/moz.build
+@@ -30,6 +30,8 @@ else:
+         "pingsender_unix_common.cpp",
+     ]
+ 
++if CONFIG["OS_ARCH"] == "Darwin":
++    LDFLAGS += ["-Wl,-rpath,@executable_path/./"]
+ 
+ # Don't use the STL wrappers; we don't link with -lmozalloc, and it really
+ # doesn't matter here anyway.

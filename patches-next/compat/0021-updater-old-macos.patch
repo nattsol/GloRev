@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Updater on old macOS (only built when the updater is on)
+
+What: NSTask and NSWorkspace fallbacks in the updater, the
+  updater's run path for MOZ_LEGACY_MACOS, and quarantine stripping after
+  Launch Services registration.
+Why: The calls Mozilla uses are 10.13+ and 10.15+.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  Compiled when the recipe builds the updater (every release since
+  153.9.0esr).
+Security: Yes: the updater replaces the app. Our update signing is what
+  secures it; this patch only makes it run.
+Test: when the updater is enabled, apply a test update on 10.10.
+---
+ toolkit/mozapps/update/updater/launchchild_osx.mm   | 35 +++++++++++++++-----
+ toolkit/mozapps/update/updater/updater-common.build |  2 +-
+ 2 files changed, 27 insertions(+), 10 deletions(-)
+
+diff --git a/toolkit/mozapps/update/updater/launchchild_osx.mm b/toolkit/mozapps/update/updater/launchchild_osx.mm
+index 15646fcbcfe07f95cdfb25033a19b76c2aafe4b5..e5f546329452972488365233c0af2bdb58a3763f 100644
+--- a/toolkit/mozapps/update/updater/launchchild_osx.mm
++++ b/toolkit/mozapps/update/updater/launchchild_osx.mm
+@@ -46,14 +46,23 @@ class MacAutoreleasePool {
+ static void LaunchTask(NSString* aPath, NSArray* aArguments) {
+   MacAutoreleasePool pool;
+ 
+-  NSTask* task = [[NSTask alloc] init];
+-  [task setExecutableURL:[NSURL fileURLWithPath:aPath]];
+-  if (aArguments) {
+-    [task setArguments:aArguments];
++  @try {
++    NSTask* task = [[NSTask alloc] init];
++    if (aArguments) {
++      [task setArguments:aArguments];
++    }
++    if (@available(macOS 10.13, *)) {
++      [task setExecutableURL:[NSURL fileURLWithPath:aPath]];
++      [task launchAndReturnError:nil];
++    } else {
++      [task setLaunchPath:aPath];
++      [task launch];
++    }
++    [task waitUntilExit];
++    [task release];
++  } @catch (NSException* e) {
++    NSLog(@"%@: %@", e.name, e.reason);
+   }
+-  [task launchAndReturnError:nil];
+-  [task waitUntilExit];
+-  [task release];
+ }
+ 
+ static void RegisterAppWithLaunchServices(NSString* aBundlePath) {
+@@ -99,6 +108,7 @@ void LaunchMacApp(int argc, const char** argv) {
+     StripQuarantineBit(launchPath);
+     RegisterAppWithLaunchServices(launchPath);
+ 
++    if(@available(macOS 10.15, *)) {
+     // We use NSWorkspace to register the application into the
+     // `TALAppsToRelaunchAtLogin` list and allow for macOS session resume.
+     // This API only works with `.app`s.
+@@ -120,9 +130,16 @@ void LaunchMacApp(int argc, const char** argv) {
+              }
+              dispatch_semaphore_signal(semaphore);
+            }];
+-
+     // We use a semaphore to wait for the application to launch.
+     dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
++    } else {
++      NSError *error=nil;
++      [[NSWorkspace sharedWorkspace] launchApplicationAtURL:[NSURL fileURLWithPath:launchPath]
++                                                    options:NSWorkspaceLaunchAsync|NSWorkspaceLaunchNewInstance
++                                              configuration:@{NSWorkspaceLaunchConfigurationArguments:arguments}
++                                                      error:&error];
++
++    }
+   } @catch (NSException* e) {
+     NSLog(@"%@: %@", e.name, e.reason);
+   }
+@@ -663,8 +680,8 @@ bool PerformInstallationFromDMG(int argc, char** argv) {
+   if ([[NSFileManager defaultManager] copyItemAtPath:bundlePath
+                                               toPath:destPath
+                                                error:nil]) {
+-    StripQuarantineBit(destPath);
+     RegisterAppWithLaunchServices(destPath);
++    StripQuarantineBit(destPath);
+     return true;
+   }
+   return false;
+diff --git a/toolkit/mozapps/update/updater/updater-common.build b/toolkit/mozapps/update/updater/updater-common.build
+index df790cd45191112bb6f3eac331788af5c66464c1..caf485f6af340c8d980d31106daf92810c1dfe60 100644
+--- a/toolkit/mozapps/update/updater/updater-common.build
++++ b/toolkit/mozapps/update/updater/updater-common.build
+@@ -103,7 +103,7 @@ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "cocoa":
+         "-framework Cocoa",
+         "-framework SystemConfiguration",
+     ]
+-    if link_with_nss:
++    if link_with_nss or CONFIG["MOZ_LEGACY_MACOS"]:
+         LDFLAGS += ["-Wl,-rpath,@executable_path/../../../"]
+     OS_LIBS += [
+         "-framework Security",

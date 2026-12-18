@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Updater: no elevated install from a disk image, and no
+ disk-image install helper in the app
+
+What: Removes LaunchElevatedDmgInstall and its call from InstallFromPath
+  (toolkit/xre/MacRunFromDmgUtils.mm, the copy compat/0016 carries from
+  Momiji). When a copy started from a disk image cannot be copied into the
+  Applications folder, Firefox shows its "install failed" dialog
+  (ShowInstallFailedDialog) and keeps running from the disk image, instead
+  of asking for an administrator password. browser/app/Makefile.in deletes
+  Mozilla's disk-image install helper (org.mozilla.dmgInstallHelper) from
+  the app instead of moving it into Contents/Library/LaunchServices, which
+  the package includes when the updater is built.
+Why: Momiji's copy of this code dates from a Firefox whose updater did the
+  elevated copy itself (updater -dmgInstall started as a privileged
+  helper). It calls InstallPrivilegedHelper(), which 153.9.0esr no longer
+  has, so with the updater built (MOZ_UPDATER) the file does not compile;
+  Momiji never built the updater. Renaming the call is not enough: in
+  153.9.0esr an elevated updater given -dmgInstall cleans up and exits
+  (updater.cpp, CleanupElevatedMacUpdate), so the user would type a
+  password and nothing would be copied. Mozilla's own replacement (the
+  dmgInstallHelper over NSXPCConnection) is what compat/0016 took out, so
+  nothing starts that helper; it links to kSecGuestAttributeAudit, which
+  Security.framework has only from macOS 10.12, and the static check fails
+  the 10.10 package on it (measured on the first build with the updater).
+OS-Range: all (reached only when a copy started from a disk image cannot
+  write to the Applications folder; releases ship as zips)
+Origin: ours (the first build with the updater, 2026-12-18).
+Security: Low. It removes a privileged-helper install request; nothing
+  gains rights.
+Test: the build compiles with OMB_UPDATER=1; Contents/Library/LaunchServices
+  holds only org.mozilla.updater; the static check passes for 10.10. The
+  install path runs only for a copy opened from a disk image.
+In the series: since the first release built with the updater
+  (OMB_UPDATER=1, 153.9.0esr); the series carried onto esr153 79dc90212b3a
+  (patches-next/) has the same patch.
+---
+diff --git a/browser/app/Makefile.in b/browser/app/Makefile.in
+index 07852b9aa7808852f5656d7af39bdeaac9d2722b..8aeff076882f7584cd7d8691edf1672f530342ba 100644
+--- a/browser/app/Makefile.in
++++ b/browser/app/Makefile.in
+@@ -88,7 +88,7 @@ tools repackage:: $(DIST)/bin/$(MOZ_APP_NAME) $(objdir)/macbuild/Contents/MacOS-
+ ifdef MOZ_UPDATER
+ 	cp -f '$(dist_dest)/Contents/MacOS/updater.app/Contents/MacOS/org.mozilla.updater' '$(dist_dest)/Contents/Library/LaunchServices'
+ endif
+-	mv '$(dist_dest)/Contents/Resources/org.mozilla.dmgInstallHelper' '$(dist_dest)/Contents/Library/LaunchServices'
++	$(RM) '$(dist_dest)/Contents/Resources/org.mozilla.dmgInstallHelper'
+ 	$(MKDIR) -p '$(dist_dest)/Contents/Frameworks'
+ 	mv '$(dist_dest)/Contents/Resources/ChannelPrefs.framework' '$(dist_dest)/Contents/Frameworks'
+ 	printf APPLMOZB > '$(dist_dest)/Contents/PkgInfo'
+diff --git a/toolkit/xre/MacRunFromDmgUtils.mm b/toolkit/xre/MacRunFromDmgUtils.mm
+index 0e0571c809870475c235c41bc2ea7e71dccba3f3..3d524f5181040d05fd5cc9416cacf767f142fa69 100644
+--- a/toolkit/xre/MacRunFromDmgUtils.mm
++++ b/toolkit/xre/MacRunFromDmgUtils.mm
+@@ -256,29 +256,6 @@ static void ShowInstallFailedDialog() {
+   NS_OBJC_END_TRY_IGNORE_BLOCK;
+ }
+ 
+-#ifdef MOZ_UPDATER
+-bool LaunchElevatedDmgInstall(NSString* aBundlePath, NSArray* aArguments) {
+-  NSTask* task = [[NSTask alloc] init];
+-  if (aArguments) {
+-    [task setArguments:aArguments];
+-  }
+-  if (@available(macOS 10.13, *)) {
+-    [task setExecutableURL:[NSURL fileURLWithPath:aBundlePath]];
+-  [task launchAndReturnError:nil];
+-  } else {
+-    [task setLaunchPath:aBundlePath];
+-    [task launch];
+-  }
+-  bool didSucceed = InstallPrivilegedHelper();
+-  [task waitUntilExit];
+-  [task release];
+-  if (!didSucceed) {
+-    AbortElevatedUpdate();
+-  }
+-  return didSucceed;
+-}
+-#endif
+-
+ // Note: both arguments are expected to contain the app name (to end with
+ // '.app').
+ static bool InstallFromPath(NSString* aBundlePath, NSString* aDestPath) {
+@@ -288,29 +265,6 @@ static bool InstallFromPath(NSString* aBundlePath, NSString* aDestPath) {
+     installSuccessful = true;
+   }
+ 
+-#ifdef MOZ_UPDATER
+-  // The installation may have been unsuccessful if the user did not have the
+-  // rights to write to the Applications directory. Check for this situation and
+-  // launch an elevated installation if necessary. Rather than creating a new,
+-  // dedicated executable for this installation and incurring the
+-  // added maintenance burden of yet another executable, we are using the
+-  // updater binary. Since bug 394984 landed, the updater has the ability to
+-  // install and launch itself as a Privileged Helper tool, which is what is
+-  // necessary here.
+-  NSString* destDir = [aDestPath stringByDeletingLastPathComponent];
+-  if (!installSuccessful && ![fileManager isWritableFileAtPath:destDir]) {
+-    NSString* updaterBinPath = [NSString pathWithComponents:@[
+-      aBundlePath, @"Contents", @"MacOS",
+-      [NSString stringWithUTF8String:UPDATER_APP], @"Contents", @"MacOS",
+-      [NSString stringWithUTF8String:UPDATER_BIN]
+-    ]];
+-
+-    NSArray* arguments = @[ @"-dmgInstall", aBundlePath, aDestPath ];
+-    LaunchElevatedDmgInstall(updaterBinPath, arguments);
+-    installSuccessful = [fileManager fileExistsAtPath:aDestPath];
+-  }
+-#endif
+-
+   if (!installSuccessful) {
+     return false;
+   }

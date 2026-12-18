@@ -1,0 +1,92 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512"><svg x="15.36" y="7.25333" width="482.133" height="482.133" viewBox="0 0 1024 1024" preserveAspectRatio="xMidYMid meet" overflow="visible"><g >
+  <defs>
+    <path id="n86-face" d="M425 130 C476 79 548 79 599 130 L878 409
+      C911 442 929 474 929 506 C929 539 911 572 878 605
+      L599 860 C545 910 479 911 425 860 L146 596
+      C112 564 95 532 95 500 C95 468 112 436 146 403 Z"/>
+    <path id="n86-body" d="M425 130 C476 79 548 79 599 130 L878 409
+      C911 442 929 474 929 506 V535 C929 568 911 601 878 634
+      L599 889 C545 939 479 940 425 889 L146 625
+      C112 593 95 561 95 529 V500 C95 468 112 436 146 403 Z"/>
+    <path id="n86-gold-face" d="M560 65 C537 176 530 350 501 546
+      C385 518 240 474 86 418 L59 70 Z"/>
+    <clipPath id="n86-face-clip"><use xlink:href="#n86-face"/></clipPath>
+    <clipPath id="n86-body-clip"><use xlink:href="#n86-body"/></clipPath>
+
+    <linearGradient id="n86-gold" x1="270" y1="221" x2="512" y2="530" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFE85F"/>
+      <stop offset=".48" stop-color="#FFD629"/>
+      <stop offset="1" stop-color="#FFBD0A"/>
+    </linearGradient>
+    <linearGradient id="n86-amber" x1="618" y1="197" x2="782" y2="563" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFB719"/>
+      <stop offset=".7" stop-color="#FF9508"/>
+      <stop offset="1" stop-color="#FA7D06"/>
+    </linearGradient>
+    <linearGradient id="n86-orange" x1="230" y1="428" x2="370" y2="836" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFA117"/>
+      <stop offset=".52" stop-color="#FF7B10"/>
+      <stop offset="1" stop-color="#F34B09"/>
+    </linearGradient>
+    <linearGradient id="n86-ember" x1="711" y1="545" x2="642" y2="900" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF511A"/>
+      <stop offset=".6" stop-color="#EF2D10"/>
+      <stop offset="1" stop-color="#D91C09"/>
+    </linearGradient>
+    <linearGradient id="n86-side" x1="116" y1="549" x2="902" y2="744" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#DB4608"/>
+      <stop offset=".59" stop-color="#B32209"/>
+      <stop offset="1" stop-color="#901809"/>
+    </linearGradient>
+    <linearGradient id="n86-navy" x1="281" y1="548" x2="315" y2="688" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#112D60"/>
+      <stop offset=".46" stop-color="#0A1F4A"/>
+      <stop offset="1" stop-color="#06142F"/>
+    </linearGradient>
+    <linearGradient id="n86-underside" x1="468" y1="616" x2="865" y2="482" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1B457D"/>
+      <stop offset=".26" stop-color="#518CC2"/>
+      <stop offset=".48" stop-color="#2F619A"/>
+      <stop offset=".79" stop-color="#16345F"/>
+      <stop offset="1" stop-color="#091A3D"/>
+    </linearGradient>
+    <radialGradient id="n86-gold-light" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(437 174) rotate(-43) scale(127 66)">
+      <stop stop-color="#FFF1BC" stop-opacity=".21"/>
+      <stop offset=".5" stop-color="#FFF1BC" stop-opacity=".09"/>
+      <stop offset="1" stop-color="#FFF1BC" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="n86-lift" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(549 608) rotate(-19) scale(182 49)">
+      <stop stop-color="#681E0D" stop-opacity=".26"/>
+      <stop offset=".55" stop-color="#681E0D" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#681E0D" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <use xlink:href="#n86-body" fill="url(#n86-side)"/>
+  <g clip-path="url(#n86-body-clip)" fill="#071632">
+    <path d="M149.4 591 L240 677 V744 H149.4 Z"/>
+    <path d="M922.6 506 H980 V585 H922.6 Z"/>
+  </g>
+
+  <g clip-path="url(#n86-face-clip)">
+    <use xlink:href="#n86-face" fill="url(#n86-amber)"/>
+    <use xlink:href="#n86-gold-face" fill="url(#n86-gold)"/>
+    <path fill="url(#n86-orange)" d="M86 418 C240 474 385 518 501 546
+      C532 662 512 804 480 940 H60 Z"/>
+    <path fill="url(#n86-ember)" d="M501 546 C661 517 831 486 968 492
+      V945 H479 C512 804 532 662 501 546 Z"/>
+    <use xlink:href="#n86-gold-face" fill="url(#n86-gold-light)"/>
+    <use xlink:href="#n86-face" fill="url(#n86-lift)"/>
+    <path fill="url(#n86-navy)" d="M75 650 C177 563 323 524 443 539
+      C499 546 522 539 552 520 L619 550
+      C550 579 497 619 424 635 C328 663 237 662 132 754 Z"/>
+    <path fill="url(#n86-underside)" d="M424 635 C495 607 515 516 613 491
+      C720 464 837 477 917 401 L1007 477
+      C895 604 735 559 630 574 C541 585 489 624 424 635 Z"/>
+  </g>
+</g></svg></svg>

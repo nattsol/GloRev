@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Branding: our own vendor name and profile folder
+
+What: Two configure options, OMB_APP_VENDOR and OMB_APP_PROFILE, set
+  application.ini's Vendor and Profile. brand/render.py writes them into
+  the mozconfig from repo/brand/brand.conf. Unset, the stock values stay
+  (Vendor Mozilla, no Profile).
+Why: Without a Profile value, Firefox on macOS keeps its profile in
+  ~/Library/Application Support/Firefox, the folder any other Firefox on
+  the Mac also uses. Our build must never open, upgrade or lock another
+  browser's profile (an older Firefox, such as 78 ESR, can no longer read
+  a profile a newer version has touched). MOZ_APP_PROFILE
+  can only be implied from configure code, not set in a mozconfig, hence
+  the option.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: ours.
+Security: Indirect: keeps our profile, with its cookies and passwords,
+  apart from any other browser's.
+Test: configure output lists MOZ_APP_PROFILE with the brand.conf value; the
+  built app's Contents/Resources/application.ini has Profile=<that value>;
+  first run on 10.10 creates ~/Library/Application Support/<that value>/
+  and leaves ~/Library/Application Support/Firefox untouched.
+---
+ browser/moz.configure | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/browser/moz.configure b/browser/moz.configure
+index 3ea3d88b93604f09067acbc4d26be5e8d4fda91b..455681ef90f002177449846ba67b3b065c5d8a9d 100644
+--- a/browser/moz.configure
++++ b/browser/moz.configure
+@@ -11,7 +11,18 @@ imply_option("MOZ_NORMANDY", True)
+ imply_option("MOZ_PROFILE_MIGRATOR", True)
+ 
+ 
+-imply_option("MOZ_APP_VENDOR", "Mozilla")
++# omb: vendor and profile folder come from our branding (repo/brand/brand.conf,
++# written into the mozconfig by brand/render.py). Unset, stock values apply.
++option(env="OMB_APP_VENDOR", nargs=1, help="Vendor for application.ini (omb branding)")
++option(
++    env="OMB_APP_PROFILE",
++    nargs=1,
++    help="Profile folder name under Application Support (omb branding)",
++)
++imply_option(
++    "MOZ_APP_VENDOR", depends("OMB_APP_VENDOR")(lambda v: v[0] if v else "Mozilla")
++)
++imply_option("MOZ_APP_PROFILE", depends("OMB_APP_PROFILE")(lambda v: v[0] if v else None))
+ imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")
+ # Include the DevTools client, not just the server (which is the default)
+ imply_option("MOZ_DEVTOOLS", "all")

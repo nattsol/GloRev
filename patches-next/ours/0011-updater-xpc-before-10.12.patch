@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Updater: the XPC helper code loads and runs on OS X 10.9 to
+ 10.11
+
+What: Looks up kSecGuestAttributeAudit at run time instead of linking to it,
+  and refuses the connection when it is missing; below macOS 10.11, waits for
+  the helper's applyUpdate reply with an asynchronous proxy and a semaphore
+  instead of the synchronous proxy; checks the post-update path for "/../"
+  with rangeOfString: instead of containsString: (10.10+, already in
+  153.9.0esr).
+Why: Mozilla's NSXPCConnection helper (Bug 2054404, esr153 after 153.9.0esr)
+  links to kSecGuestAttributeAudit, which Security.framework exports from
+  macOS 10.12 on (absent from the 10.10 and 10.11 export lists, present in
+  10.12's), so the updater would not load at all on 10.9 to 10.11. It also
+  calls -[NSXPCConnection synchronousRemoteObjectProxyWithErrorHandler:],
+  macOS 10.11+ (SDK header; absent from the 10.10 export list), which would
+  end the unelevated updater with an unrecognized selector on 10.9 and 10.10.
+OS-Range: 10.9-10.11 (the path check: 10.9)
+Origin: ours (carry to the esr153 branch, 2026-12-18).
+Security: Yes. Peer validation in the privileged helper: below 10.12 the
+  helper now refuses every client (fails closed) instead of failing to load;
+  elevated updates there end as a cancelled elevation and Firefox offers the
+  manual download. Nothing changes on 10.12 and later.
+Test: the static check passes for updater.app in the 10.10 package (no
+  binding to _kSecGuestAttributeAudit); an elevated update on 10.10 needs a
+  Developer ID signed build and is not testable before that.
+In the series: from 153.10.0esr on. Only the carried series lists it
+  (patches-next/CARRY, NEW=): the code it fixes is not in 153.9.0esr.
+---
+ .../mozapps/update/updater/launchchild_osx.mm | 67 ++++++++++++++-----
+ 1 file changed, 49 insertions(+), 18 deletions(-)
+
+diff --git a/toolkit/mozapps/update/updater/launchchild_osx.mm b/toolkit/mozapps/update/updater/launchchild_osx.mm
+index e5f546329452972488365233c0af2bdb58a3763f..b317124af412da228491ff70d6249f0de48f042f 100644
+--- a/toolkit/mozapps/update/updater/launchchild_osx.mm
++++ b/toolkit/mozapps/update/updater/launchchild_osx.mm
+@@ -12,6 +12,7 @@
+ #include <SystemConfiguration/SystemConfiguration.h>
+ #include <sys/types.h>
+ #include <sys/sysctl.h>
++#include <dlfcn.h>
+ #include "readstrings.h"
+ #include "updatecommon.h"
+ #include "UpdaterCodeSigningRequirements.h"
+@@ -177,7 +178,7 @@ void LaunchMacPostProcess(const char* aAppBundle) {
+   // The path must not traverse directories and it must be a relative path.
+   if ([exeRelPath isEqualToString:@".."] || [exeRelPath hasPrefix:@"/"] ||
+       [exeRelPath hasPrefix:@"../"] || [exeRelPath hasSuffix:@"/.."] ||
+-      [exeRelPath containsString:@"/../"]) {
++      [exeRelPath rangeOfString:@"/../"].location != NSNotFound) {
+     return;
+   }
+ 
+@@ -254,9 +255,18 @@ static bool ValidatePeerWithRequirement(audit_token_t aToken,
+   if (!aRequirementStr.length) {
+     return false;
+   }
++  // Security.framework exports kSecGuestAttributeAudit from macOS 10.12 on. A
++  // link-time reference would stop the updater from loading on OS X 10.9 to
++  // 10.11, so it is looked up at run time; without it the peer cannot be
++  // identified by its audit token and the connection is refused.
++  static const CFStringRef* sGuestAttributeAudit =
++      (const CFStringRef*)dlsym(RTLD_DEFAULT, "kSecGuestAttributeAudit");
++  if (!sGuestAttributeAudit) {
++    return false;
++  }
+   NSData* tokenData = [NSData dataWithBytes:&aToken length:sizeof(aToken)];
+   NSDictionary* attrs =
+-      @{(__bridge NSString*)kSecGuestAttributeAudit : tokenData};
++      @{(__bridge NSString*)*sGuestAttributeAudit : tokenData};
+   SecCodeRef code = nullptr;
+   if (SecCodeCopyGuestWithAttributes(nullptr, (__bridge CFDictionaryRef)attrs,
+                                      kSecCSDefaultFlags,
+@@ -545,22 +555,43 @@ bool ServeElevatedUpdate(int aArgc, const char** aArgv,
+   }
+ 
+   __block bool didSucceed = false;
+-  // A synchronous proxy blocks this thread until either the reply block or the
+-  // error handler has run, and exactly one of the two always runs, so the
+-  // applyUpdate result is readable as soon as the send returns.
+-  id<UpdaterHelperProtocol> proxy = [connection
+-      synchronousRemoteObjectProxyWithErrorHandler:^(NSError* error) {
+-        LogToOS([NSString stringWithFormat:@"Updater client XPC error: %@ %ld",
+-                                           error.domain, (long)error.code]
+-                    .UTF8String);
+-      }];
+-
+-  [proxy applyUpdate:updaterArguments
+-        marChannelID:channelID
+-               reply:^(UpdaterHelperApplyResult aResult) {
+-                 gApplyUpdateResult = aResult;
+-                 didSucceed = (aResult == UpdaterHelperApplyResultSucceeded);
+-               }];
++  void (^errorHandler)(NSError*) = ^(NSError* error) {
++    LogToOS([NSString stringWithFormat:@"Updater client XPC error: %@ %ld",
++                                       error.domain, (long)error.code]
++                .UTF8String);
++  };
++  void (^replyHandler)(UpdaterHelperApplyResult) =
++      ^(UpdaterHelperApplyResult aResult) {
++        gApplyUpdateResult = aResult;
++        didSucceed = (aResult == UpdaterHelperApplyResultSucceeded);
++      };
++  if (@available(macOS 10.11, *)) {
++    // A synchronous proxy blocks this thread until either the reply block or
++    // the error handler has run, and exactly one of the two always runs, so
++    // the applyUpdate result is readable as soon as the send returns.
++    id<UpdaterHelperProtocol> proxy =
++        [connection synchronousRemoteObjectProxyWithErrorHandler:errorHandler];
++    [proxy applyUpdate:updaterArguments
++          marChannelID:channelID
++                 reply:replyHandler];
++  } else {
++    // OS X 10.9 and 10.10 have no synchronous proxy. Exactly one of the two
++    // handlers runs, on the connection's queue: wait for it.
++    dispatch_semaphore_t done = dispatch_semaphore_create(0);
++    id<UpdaterHelperProtocol> proxy =
++        [connection remoteObjectProxyWithErrorHandler:^(NSError* error) {
++          errorHandler(error);
++          dispatch_semaphore_signal(done);
++        }];
++    [proxy applyUpdate:updaterArguments
++          marChannelID:channelID
++                 reply:^(UpdaterHelperApplyResult aResult) {
++                   replyHandler(aResult);
++                   dispatch_semaphore_signal(done);
++                 }];
++    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
++    dispatch_release(done);
++  }
+ 
+   [connection invalidate];
+   [connection release];

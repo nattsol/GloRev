@@ -1,0 +1,15 @@
+# A pre-carried series: patches/ re-made against a newer commit of Mozilla's esr153 branch, ahead of the point release
+# that will contain that commit. release/release.py adopts it when patches/ no longer applies strictly to a release,
+# after the checks in release/carry.py (every patch applies with no fuzz to Mozilla's signed source, every header is
+# complete and unchanged, and only the files below changed what they add or remove). tools/carry-recheck.py says
+# whether it still applies to the branch as it is now.
+#
+# Carried 2026-12-18 for Mozilla bug 2103250 (WebGL renderer detection, gfx/gl) and bug 2054404 (the updater's
+# privileged helper moved from NSConnection to NSXPCConnection), both on esr153 after 153.9.0esr.
+LINE=153
+ONTO=79dc90212b3adfb5a29434261fa0edf4ade8dfa7
+FROM=FIREFOX_153_9_0esr_RELEASE
+# NEW: patches only this carried series lists, for Mozilla code that is not in the release patches/ was made against.
+# ours/0011 makes the updater's new XPC helper code (bug 2054404) load and run on OS X 10.9 to 10.11.
+NEW=ours/0011-updater-xpc-before-10.12.patch
+CONFLICTS=gfx/gl/GLContext.cpp gfx/gl/GLContext.h toolkit/xre/MacLaunchHelper.mm toolkit/mozapps/update/updater/launchchild_osx.mm toolkit/mozapps/update/updater/updater-common.build build/moz.configure/update-programs.configure

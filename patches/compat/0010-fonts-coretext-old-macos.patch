@@ -1,0 +1,1308 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Fonts: CoreText and Skia on old macOS
+
+What: Keeps text drawing working with older CoreText: downloaded fonts use
+  the CGFont data-provider path on 10.9 and older, variation fonts avoid
+  APIs that are buggy before 10.12 (bug 1331683) and font descriptors
+  before 10.15 (bug 1690235), Skia keeps in-memory fonts backed by their
+  CGFont before 10.12 (also the Google Slides fix), CoreText shaper,
+  font list, Graphite shaper and strike-cache fixes.
+Why: Without these, web fonts are dropped, replaced by a fallback font or
+  crash inside CoreText on these systems.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+  and 5fdf2e836588 ("Fix (experiment): garbled fonts on Google Slides").
+  Mozilla removed the older paths when dropping 10.9-10.11 (bug 1634765)
+  and 10.12-10.14 (bug 1840752).
+Security: Moderate. This code chooses how fonts from web pages reach
+  CoreText. Every web font still passes Firefox's sanitizer (OTS) first.
+Test: on 10.10, pages with web fonts (Google Fonts, Google Slides, an
+  icon-font site) show the right glyphs, not boxes or Lucida Grande.
+---
+ gfx/2d/NativeFontResourceMac.cpp                        |  36 ++++-
+ gfx/2d/NativeFontResourceMac.h                          |   4 +-
+ gfx/2d/ScaledFontMac.cpp                                |  34 ++++-
+ gfx/skia/skia/src/core/SkStrikeCache.cpp                |   4 +
+ gfx/skia/skia/src/ports/SkScalerContext_mac_ct.cpp      |  43 +++++-
+ gfx/skia/skia/src/ports/SkTypeface_mac_ct.cpp           |   3 +
+ gfx/skia/skia/src/utils/mac/SkCTFont.cpp                |  95 ++++++++++---
+ gfx/skia/skia/src/utils/mac/SkCTFontCreateExactCopy.cpp |  11 +-
+ gfx/thebes/CoreTextFontList.cpp                         |  49 +++++--
+ gfx/thebes/gfxCoreTextShaper.cpp                        | 139 ++++++++++++++++----
+ gfx/thebes/gfxCoreTextShaper.h                          |   2 +-
+ gfx/thebes/gfxFontEntry.cpp                             |  40 +++++-
+ gfx/thebes/gfxFontUtils.h                               |  40 ++++++
+ gfx/thebes/gfxGraphiteShaper.cpp                        |  12 +-
+ gfx/thebes/gfxGraphiteShaper.h                          |  29 +++-
+ gfx/thebes/gfxMacFont.cpp                               |   2 +-
+ gfx/thebes/gfxPlatformMac.cpp                           |   2 +-
+ gfx/wr/wr_glyph_rasterizer/src/platform/macos/font.rs   | 130 ++++++++++++++----
+ 18 files changed, 579 insertions(+), 96 deletions(-)
+
+diff --git a/gfx/2d/NativeFontResourceMac.cpp b/gfx/2d/NativeFontResourceMac.cpp
+index 5f97432e849de9d99c3bf0b354d8012cf1887600..8d248e7cc664abc6ea0a22f6006143d90a05c5d1 100644
+--- a/gfx/2d/NativeFontResourceMac.cpp
++++ b/gfx/2d/NativeFontResourceMac.cpp
+@@ -15,6 +15,7 @@
+ #endif
+ 
+ #include "nsIMemoryReporter.h"
++#include "nsCocoaFeatures.h"
+ 
+ namespace mozilla {
+ namespace gfx {
+@@ -80,6 +81,33 @@ void NativeFontResourceMac::RegisterMemoryReporter() {
+ /* static */
+ already_AddRefed<NativeFontResourceMac> NativeFontResourceMac::Create(
+     const uint8_t* aFontData, uint32_t aDataLength) {
++  // CTFontManagerCreateFontDescriptorFromData can produce descriptors that
++  // crash inside CoreText when used for downloaded fonts on Mavericks and
++  // earlier. Use the older CGFont data-provider path on those systems.
++  if (!nsCocoaFeatures::OnYosemiteOrLater()) {
++    CFDataRef data =
++        CFDataCreate(kCFAllocatorDefault, aFontData, aDataLength);
++    if (!data) {
++      return nullptr;
++    }
++
++    CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
++    CFRelease(data);
++    if (!provider) {
++      return nullptr;
++    }
++
++    CGFontRef fontRef = CGFontCreateWithDataProvider(provider);
++    CGDataProviderRelease(provider);
++    if (!fontRef) {
++      return nullptr;
++    }
++
++    RefPtr<NativeFontResourceMac> fontResource =
++        new NativeFontResourceMac(nullptr, fontRef, aDataLength);
++    return fontResource.forget();
++  }
++
+   uint8_t* fontData = (uint8_t*)malloc(aDataLength);
+   if (!fontData) {
+     return nullptr;
+@@ -161,8 +189,12 @@ already_AddRefed<NativeFontResourceMac> NativeFontResourceMac::Create(
+ already_AddRefed<UnscaledFont> NativeFontResourceMac::CreateUnscaledFont(
+     uint32_t aIndex, const uint8_t* aInstanceData,
+     uint32_t aInstanceDataLength) {
+-  RefPtr unscaledFont =
+-      MakeRefPtr<UnscaledFontMac>(mFontDescRef, mFontRef, true);
++  RefPtr<UnscaledFont> unscaledFont;
++  if (mFontDescRef) {
++    unscaledFont = MakeRefPtr<UnscaledFontMac>(mFontDescRef, mFontRef, true);
++  } else {
++    unscaledFont = MakeRefPtr<UnscaledFontMac>(mFontRef, true);
++  }
+ 
+   return unscaledFont.forget();
+ }
+diff --git a/gfx/2d/NativeFontResourceMac.h b/gfx/2d/NativeFontResourceMac.h
+index df7cf28f665990228df71c99f35599a2dd282b15..21727723000a5ccb1a5dd8957ca2ddf0d06b34ea 100644
+--- a/gfx/2d/NativeFontResourceMac.h
++++ b/gfx/2d/NativeFontResourceMac.h
+@@ -24,7 +24,9 @@ class NativeFontResourceMac final : public NativeFontResource {
+       uint32_t aInstanceDataLength) final;
+ 
+   ~NativeFontResourceMac() {
+-    CFRelease(mFontDescRef);
++    if (mFontDescRef) {
++      CFRelease(mFontDescRef);
++    }
+     CFRelease(mFontRef);
+   }
+ 
+diff --git a/gfx/2d/ScaledFontMac.cpp b/gfx/2d/ScaledFontMac.cpp
+index a3fba650eb8dc1358459f9d96c1bd3cfad48cbed..05737ef0cff11dd6486de5e4165faf57f7b2234c 100644
+--- a/gfx/2d/ScaledFontMac.cpp
++++ b/gfx/2d/ScaledFontMac.cpp
+@@ -19,6 +19,8 @@
+ #ifdef MOZ_WIDGET_UIKIT
+ #  include <CoreFoundation/CoreFoundation.h>
+ #endif
++#include "gfxPlatform.h"  // just for HasVariationFontSupport()
++#include "nsCocoaFeatures.h"
+ #include "mozilla/gfx/Logging.h"
+ 
+ #ifdef MOZ_WIDGET_COCOA
+@@ -100,10 +102,10 @@ CTFontRef CreateCTFontFromCGFontWithVariations(CGFontRef aCGFont, CGFloat aSize,
+     return ctFont.forget();
+   }
+ #endif
+-
+   // Older implementation used up to macOS 12.
+   CTFontRef ctFont;
+-  if (aInstalledFont) {
++  if (nsCocoaFeatures::OnSierraExactly() ||
++        (aInstalledFont && nsCocoaFeatures::OnHighSierraOrLater())) {
+     AutoRelease<CFDictionaryRef> vars(CGFontCopyVariations(aCGFont));
+     if (vars) {
+       AutoRelease<CFDictionaryRef> varAttr(CFDictionaryCreate(
+@@ -373,6 +375,17 @@ bool UnscaledFontMac::GetFontDescriptor(FontDescriptorOutput aCb,
+     return false;
+   }
+ 
++  // Bug 1690235: using a font descriptor may fail for variation fonts
++  // on systems prior to 10.15, so we return false in this case.
++  if (gfxPlatform::GetPlatform()->HasVariationFontSupport() &&
++      !nsCocoaFeatures::OnCatalinaOrLater()) {
++    CFDataRef data = CGFontCopyTableForTag(mFont, 0x66766172);  // 'fvar'
++    if (data) {
++      CFRelease(data);
++      return false;
++    }
++  }
++
+   AutoRelease<CFStringRef> psname(CGFontCopyPostScriptName(mFont));
+   if (!psname) {
+     return false;
+@@ -433,6 +446,11 @@ static void CollectVariationsFromDictionary(const void* aKey,
+ 
+ static bool GetVariationsForCTFont(CTFontRef aCTFont,
+                                    std::vector<FontVariation>* aOutVariations) {
++  // Avoid calling potentially buggy variation APIs on pre-Sierra macOS
++  // versions (see bug 1331683)
++  if (!nsCocoaFeatures::OnSierraOrLater()) {
++    return true;
++  }
+   if (!aCTFont) {
+     return true;
+   }
+@@ -506,6 +524,12 @@ ScaledFontMac::InstanceData::InstanceData(
+ static CFDictionaryRef CreateVariationDictionaryOrNull(
+     CGFontRef aCGFont, CFArrayRef& aCGAxesCache, CFArrayRef& aCTAxesCache,
+     uint32_t aVariationCount, const FontVariation* aVariations) {
++  // Avoid calling potentially buggy variation APIs on pre-Sierra macOS
++  // versions (see bug 1331683)
++  if (!nsCocoaFeatures::OnSierraOrLater()) {
++    return nullptr;
++  }
++
+   if (!aCGAxesCache) {
+     aCGAxesCache = CGFontCopyVariationAxes(aCGFont);
+     if (!aCGAxesCache) {
+@@ -615,6 +639,12 @@ static CFDictionaryRef CreateVariationDictionaryOrNull(
+ static CFDictionaryRef CreateVariationTagDictionaryOrNull(
+     CTFontRef aCTFont, uint32_t aVariationCount,
+     const FontVariation* aVariations) {
++  // Avoid calling potentially buggy variation APIs on pre-Sierra macOS
++  // versions (see bug 1331683)
++  if (!nsCocoaFeatures::OnSierraOrLater()) {
++    return nullptr;
++  }
++
+   AutoRelease<CFArrayRef> axes(CTFontCopyVariationAxes(aCTFont));
+   CFIndex axisCount = CFArrayGetCount(axes);
+ 
+diff --git a/gfx/skia/skia/src/core/SkStrikeCache.cpp b/gfx/skia/skia/src/core/SkStrikeCache.cpp
+index 7f1fc2d9041de9d53d04e764e0298abd27189f53..e835207110445cf9f387bed91a59398d4d7d3754 100644
+--- a/gfx/skia/skia/src/core/SkStrikeCache.cpp
++++ b/gfx/skia/skia/src/core/SkStrikeCache.cpp
+@@ -17,6 +17,8 @@
+ #include "src/core/SkStrike.h"
+ #include "src/core/SkStrikeSpec.h"
+ 
++#include "src/sksl/SkSLDefines.h"
++
+ #include <algorithm>
+ #include <utility>
+ 
+@@ -28,10 +30,12 @@ using namespace sktext;
+ bool gSkUseThreadLocalStrikeCaches_IAcknowledgeThisIsIncrediblyExperimental = false;
+ 
+ SkStrikeCache* SkStrikeCache::GlobalStrikeCache() {
++#if !defined(SKSL_USE_THREAD_LOCAL)
+     if (gSkUseThreadLocalStrikeCaches_IAcknowledgeThisIsIncrediblyExperimental) {
+         static thread_local auto* cache = new SkStrikeCache;
+         return cache;
+     }
++#endif
+     static auto* cache = new SkStrikeCache;
+     return cache;
+ }
+diff --git a/gfx/skia/skia/src/ports/SkScalerContext_mac_ct.cpp b/gfx/skia/skia/src/ports/SkScalerContext_mac_ct.cpp
+index 49b765e0f37a6b843ae4d60942ef3e23a014241c..0c0d7addb00736b186d47c0930de5a3c2594ea6b 100644
+--- a/gfx/skia/skia/src/ports/SkScalerContext_mac_ct.cpp
++++ b/gfx/skia/skia/src/ports/SkScalerContext_mac_ct.cpp
+@@ -52,6 +52,45 @@
+ 
+ #include <algorithm>
+ 
++#include <sys/utsname.h>
++
++// i'm blue--da ba dee, da ba dai, daba dee daba dai--box (@blueboxd)
++// See Source/WebKit/chromium/base/mac/mac_util.mm DarwinMajorVersionInternal for original source.
++static int readVersion() {
++    struct utsname info;
++    if (uname(&info) != 0) {
++        SkDebugf("uname failed\n");
++        return 0;
++    }
++    if (strcmp(info.sysname, "Darwin") != 0) {
++        SkDebugf("unexpected uname sysname %s\n", info.sysname);
++        return 0;
++    }
++    char* dot = strchr(info.release, '.');
++    if (!dot) {
++        SkDebugf("expected dot in uname release %s\n", info.release);
++        return 0;
++    }
++    int version = atoi(info.release);
++    if (version == 0) {
++        SkDebugf("could not parse uname release %s\n", info.release);
++    }
++    return version;
++}
++static int darwinVersion() {
++    static int darwin_version = readVersion();
++    return darwin_version;
++}
++static bool isLion() {
++    return darwinVersion() == 11;
++}
++static bool isMountainLion() {
++    return darwinVersion() == 12;
++}
++static bool isMavericks() {
++    return darwinVersion() == 13;
++}
++
+ class SkDescriptor;
+ 
+ 
+@@ -336,7 +375,7 @@ SkScalerContext::GlyphMetrics SkScalerContext_Mac::generateMetrics(const SkGlyph
+         // is rare, so we won't incur a big performance cost for this extra check.
+         // Avoid trying to create a path from a color font due to crashing on 10.9.
+         if (0 == cgAdvance.width && 0 == cgAdvance.height &&
+-            SkMask::kARGB32_Format != glyph.maskFormat()) {
++            SkMask::kARGB32_Format != glyph.maskFormat()  && !isMavericks()) {
+             SkUniqueCFRef<CGPathRef> path(CTFontCreatePathForGlyph(fCTFont.get(), cgGlyph,nullptr));
+             if (!path || CGPathIsEmpty(path.get())) {
+                 return mx;
+@@ -632,6 +671,8 @@ public:
+ 
+ std::optional<SkScalerContext::GeneratedPath>
+ SkScalerContext_Mac::generatePath(const SkGlyph& glyph) {
++    if(isMavericks())
++        return {};
+     SkScalar scaleX = SK_Scalar1;
+     SkScalar scaleY = SK_Scalar1;
+ 
+diff --git a/gfx/skia/skia/src/ports/SkTypeface_mac_ct.cpp b/gfx/skia/skia/src/ports/SkTypeface_mac_ct.cpp
+index 21d6e9cfd5b80753a9d5f61b0e59eac5639ee654..365ecfa65491e965b40491633fdb767ef0129b1b 100644
+--- a/gfx/skia/skia/src/ports/SkTypeface_mac_ct.cpp
++++ b/gfx/skia/skia/src/ports/SkTypeface_mac_ct.cpp
+@@ -722,9 +722,11 @@ bool SkTypeface_Mac::onGlyphMaskNeedsCurrentColor() const {
+ }
+ 
+ CFArrayRef SkTypeface_Mac::getVariationAxes() const {
++
+     fInitVariationAxes([this]{
+         // Prefer kCTFontVariationAxesAttribute, faster since it doesn't localize axis names.
+         SkUniqueCFRef<CTFontDescriptorRef> desc(CTFontCopyFontDescriptor(fFontRef.get()));
++        if(__builtin_available(macOS 10.13, *)) {
+         SkUniqueCFRef<CFTypeRef> cf(
+                 CTFontDescriptorCopyAttribute(desc.get(), kCTFontVariationAxesAttribute));
+         CFArrayRef array;
+@@ -733,6 +735,7 @@ CFArrayRef SkTypeface_Mac::getVariationAxes() const {
+             cf.release();
+             return;
+         }
++        }
+         fVariationAxes.reset(CTFontCopyVariationAxes(fFontRef.get()));
+     });
+     return fVariationAxes.get();
+diff --git a/gfx/skia/skia/src/utils/mac/SkCTFont.cpp b/gfx/skia/skia/src/utils/mac/SkCTFont.cpp
+index 5de88964641e4d8a188e87b5cdb4cbb078144b52..69c708ff535165e8736f47d80d2c0c7bfd13872a 100644
+--- a/gfx/skia/skia/src/utils/mac/SkCTFont.cpp
++++ b/gfx/skia/skia/src/utils/mac/SkCTFont.cpp
+@@ -29,6 +29,50 @@
+ #endif
+ 
+ #include <dlfcn.h>
++template <typename T, size_t N> char (&SkArrayCountHelper(T (&array)[N]))[N];
++#define SK_ARRAY_COUNT(array) (sizeof(SkArrayCountHelper(array)))
++
++#include <sys/utsname.h>
++
++// i'm blue--da ba dee, da ba dai, daba dee daba dai--box
++// See Source/WebKit/chromium/base/mac/mac_util.mm DarwinMajorVersionInternal for original source.
++static int readVersion() {
++    struct utsname info;
++    if (uname(&info) != 0) {
++        SkDebugf("uname failed\n");
++        return 0;
++    }
++    if (strcmp(info.sysname, "Darwin") != 0) {
++        SkDebugf("unexpected uname sysname %s\n", info.sysname);
++        return 0;
++    }
++    char* dot = strchr(info.release, '.');
++    if (!dot) {
++        SkDebugf("expected dot in uname release %s\n", info.release);
++        return 0;
++    }
++    int version = atoi(info.release);
++    if (version == 0) {
++        SkDebugf("could not parse uname release %s\n", info.release);
++    }
++    return version;
++}
++static int darwinVersion() {
++    static int darwin_version = readVersion();
++    return darwin_version;
++}
++static bool isLion() {
++    return darwinVersion() == 11;
++}
++static bool isMountainLion() {
++    return darwinVersion() == 12;
++}
++static bool isMavericks() {
++    return darwinVersion() == 13;
++}
++
++
++
+ 
+ static constexpr CGBitmapInfo kBitmapInfoRGB = ((CGBitmapInfo)kCGImageAlphaNoneSkipFirst |
+                                                 kCGBitmapByteOrder32Host);
+@@ -228,14 +272,28 @@ SkCTFontSmoothBehavior SkCTFontGetSmoothBehavior() {
+                 CGBitmapContextCreate(&smoothBitmap, 16, 16, 8, 16*4,
+                                       colorspace.get(), kBitmapInfoRGB));
+ 
++        SkUniqueCFRef<CTFontRef> ctFont;
++        if(isMavericks())
++        {
++            SkUniqueCFRef<CGDataProviderRef> data(
++                    CGDataProviderCreateWithData(nullptr, kSpiderSymbol_ttf,
++                        SK_ARRAY_COUNT(kSpiderSymbol_ttf), nullptr));
++            SkUniqueCFRef<CGFontRef> cgFont(CGFontCreateWithDataProvider(data.get()));
++            SkASSERT(cgFont);
++            SkUniqueCFRef<CTFontRef> tmp(
++                    CTFontCreateWithGraphicsFont(cgFont.get(), 16, nullptr, nullptr));
++            SkASSERT(tmp);
++            ctFont = std::move(tmp);
++        } else {
+         SkUniqueCFRef<CFDataRef> data(CFDataCreateWithBytesNoCopy(
+-                kCFAllocatorDefault, kSpiderSymbol_ttf, std::size(kSpiderSymbol_ttf),
++                        kCFAllocatorDefault, kSpiderSymbol_ttf, SK_ARRAY_COUNT(kSpiderSymbol_ttf),
+                 kCFAllocatorNull));
+         SkUniqueCFRef<CTFontDescriptorRef> desc(
+                 CTFontManagerCreateFontDescriptorFromData(data.get()));
+-        SkUniqueCFRef<CTFontRef> ctFont(CTFontCreateWithFontDescriptor(desc.get(), 16, nullptr));
+-        SkASSERT(ctFont);
+-
++            SkUniqueCFRef<CTFontRef> tmp(CTFontCreateWithFontDescriptor(desc.get(), 16, nullptr));
++            SkASSERT(tmp);
++            ctFont = std::move(tmp);
++        }
+         CGContextSetShouldSmoothFonts(noSmoothContext.get(), false);
+         CGContextSetShouldAntialias(noSmoothContext.get(), true);
+         CGContextSetTextDrawingMode(noSmoothContext.get(), kCGTextFill);
+@@ -350,18 +408,21 @@ SkCTFontWeightMapping& SkCTFontGetDataFontWeightMapping() {
+         SkOTTableOS2_V0* os2Table = SkTAddOffset<SkOTTableOS2_V0>(data->writable_data(),
+                                                                   os2TableOffset);
+ 
+-        // On macOS 15.0 and later, CoreText will pin a usWeightClass of 0 to 1.
+-        // Instead, get the value at 11 and then when finished project back to 0.
+-        // Cannot use 1-10 as CoreText considers these as 100-1000 as in OS/2 version A.
+-        constexpr int kLowestUsefulWeightClassValue = 11;
+         CGFloat previousWeight = -CGFLOAT_MAX;
+         for (int i = 0; i < 11; ++i) {
+-            if (i == 0) {
+-                os2Table->usWeightClass.value = SkEndian_SwapBE16(kLowestUsefulWeightClassValue);
+-            } else {
+                 os2Table->usWeightClass.value = SkEndian_SwapBE16(i * 100);
+-            }
+-
++            SkUniqueCFRef<CTFontRef> ctFont;
++            if(isMavericks()){
++                SkUniqueCFRef<CGDataProviderRef> cgdata(
++                        CGDataProviderCreateWithData(nullptr, data->data(),
++                            data->size(), nullptr));
++                SkUniqueCFRef<CGFontRef> cgFont(CGFontCreateWithDataProvider(cgdata.get()));
++                SkASSERT(cgFont);
++                SkUniqueCFRef<CTFontRef> tmp(
++                        CTFontCreateWithGraphicsFont(cgFont.get(), 16, nullptr, nullptr));
++                SkASSERT(tmp);
++                ctFont = std::move(tmp);
++            } else {
+             // On macOS 10.14 and earlier it appears that the CFDataGetBytePtr is used somehow in
+             // font caching. Creating a slightly modified font with data at the same address seems
+             // to in some ways act like a font previously created at that address. As a result,
+@@ -381,10 +442,13 @@ SkCTFontWeightMapping& SkCTFontGetDataFontWeightMapping() {
+             // CTFontManagerCreateFontDescriptorFromData is incomplete and does not have the
+             // correct traits. It is necessary to create the CTFont and then get the descriptor
+             // off of it.
+-            SkUniqueCFRef<CTFontRef> ctFont(CTFontCreateWithFontDescriptor(desc.get(), 9, nullptr));
++                SkUniqueCFRef<CTFontRef> tmp(CTFontCreateWithFontDescriptor(desc.get(), 9, nullptr));
+             if (!ctFont) {
+                 return;
+             }
++                ctFont = std::move(tmp);
++            }
++
+             SkUniqueCFRef<CTFontDescriptorRef> desc2(CTFontCopyFontDescriptor(ctFont.get()));
+             if (!desc2) {
+                 return;
+@@ -425,9 +489,6 @@ SkCTFontWeightMapping& SkCTFontGetDataFontWeightMapping() {
+             previousWeight = weight;
+             dataFontWeights[i] = weight;
+         }
+-        CGFloat slope = (dataFontWeights[1] - dataFontWeights[0]) /
+-                        (100 - kLowestUsefulWeightClassValue);
+-        dataFontWeights[0] = dataFontWeights[1] - (slope * (100 - 0));
+         selectedDataFontWeights = &dataFontWeights;
+     });
+     return *selectedDataFontWeights;
+diff --git a/gfx/skia/skia/src/utils/mac/SkCTFontCreateExactCopy.cpp b/gfx/skia/skia/src/utils/mac/SkCTFontCreateExactCopy.cpp
+index d99f9a9700e359bd8e4708bdbbb042c9a62c0439..a550723895349d0545bd0c30372465241eb76e3f 100644
+--- a/gfx/skia/skia/src/utils/mac/SkCTFontCreateExactCopy.cpp
++++ b/gfx/skia/skia/src/utils/mac/SkCTFontCreateExactCopy.cpp
+@@ -102,7 +102,12 @@ SkUniqueCFRef<CTFontRef> SkCTFontCreateExactCopy(CTFontRef baseFont, CGFloat tex
+     // If we have a system font we need to use the CGFont APIs to avoid having the
+     // underlying font change for us when using CTFontCreateCopyWithAttributes.
+     CFDictionaryRef variations = nullptr;
+-    if (IsInstalledFont(baseFont)) {
++    // Before Sierra, CTFontCreateCopyWithAttributes can replace a font created
++    // from in-memory data with a system fallback font, so keep such fonts
++    // backed by their CGFont.
++    if (nsCocoaFeatures::OnSierraExactly() ||
++            (IsInstalledFont(baseFont) && nsCocoaFeatures::OnHighSierraOrLater()) ||
++            (!nsCocoaFeatures::OnSierraOrLater() && !IsInstalledFont(baseFont))) {
+         baseCGFont.reset(CTFontCopyGraphicsFont(baseFont, nullptr));
+ 
+         // The last parameter (CTFontDescriptorRef attributes) *must* be nullptr.
+@@ -140,7 +145,9 @@ SkUniqueCFRef<CTFontRef> SkCTFontCreateExactCopy(CTFontRef baseFont, CGFloat tex
+         //    ctfont_create_exact_copy in SkFontHost_mac.cpp
+ 
+         // Not UniqueCFRef<> because CGFontCopyVariations can return null!
+-        variations = CGFontCopyVariations(baseCGFont.get());
++        if (nsCocoaFeatures::OnSierraOrLater()) {
++            variations = CGFontCopyVariations(baseCGFont.get());
++        }
+         if (variations) {
+             CFDictionarySetValue(attr.get(), kCTFontVariationAttribute, variations);
+         }
+diff --git a/gfx/thebes/CoreTextFontList.cpp b/gfx/thebes/CoreTextFontList.cpp
+index fc9f468659be98ea953347b54b4075c3b70d9783..a72d95117fc433ace5fcdb1d5bcce145fd95bd1d 100644
+--- a/gfx/thebes/CoreTextFontList.cpp
++++ b/gfx/thebes/CoreTextFontList.cpp
+@@ -921,7 +921,7 @@ void CTFontFamily::FindStyleVariationsLocked(FontInfoData* aFontInfoData) {
+                                         LAYOUT, mName);
+ 
+   if (mForSystemFont) {
+-    MOZ_ASSERT(gfxPlatform::HasVariationFontSupport());
++    const bool hasVariationSupport = gfxPlatform::HasVariationFontSupport();
+ 
+     auto addToFamily = [&](CTFontRef aFont) MOZ_REQUIRES(mLock) {
+       AutoCFTypeRef<CFStringRef> psName(CTFontCopyPostScriptName(aFont));
+@@ -930,29 +930,57 @@ void CTFontFamily::FindStyleVariationsLocked(FontInfoData* aFontInfoData) {
+       GetStringForCFString(psName, nameUTF16);
+       CopyUTF16toUTF8(nameUTF16, nameUTF8);
+ 
+-      auto* fe =
+-          new CTFontEntry(nameUTF8, WeightRange(FontWeight::NORMAL), true, 0.0);
++      for (const auto& existing : mAvailableFonts) {
++        if (existing && existing->Name() == nameUTF8) {
++          return;
++        }
++      }
+ 
+-      // Set the appropriate style, assuming it may not have a variation range.
+       CTFontSymbolicTraits traits = CTFontGetSymbolicTraits(aFont);
++      FontWeight weight = traits & kCTFontTraitBold ? FontWeight::BOLD
++                                                    : FontWeight::NORMAL;
++      auto* fe = new CTFontEntry(nameUTF8, WeightRange(weight), true, 0.0);
++
++      // Set the appropriate style, assuming it may not have a variation range.
+       fe->mStyleRange = SlantStyleRange((traits & kCTFontTraitItalic)
+                                             ? FontSlantStyle::ITALIC
+                                             : FontSlantStyle::NORMAL);
+ 
+       // Set up weight (and width, if present) ranges.
+-      fe->SetupVariationRanges();
++      if (hasVariationSupport) {
++        fe->SetupVariationRanges();
++      }
+       AddFontEntryLocked(fe);
+     };
+ 
+     addToFamily(mForSystemFont);
+ 
++    if (!hasVariationSupport) {
++      AutoCFTypeRef<CTFontRef> boldFont(CTFontCreateCopyWithSymbolicTraits(
++          mForSystemFont, 0.0, nullptr, kCTFontTraitBold, kCTFontTraitBold));
++      if (boldFont) {
++        addToFamily(boldFont);
++      }
++    }
++
+     // See if there is a corresponding italic face, and add it to the family.
+     AutoCFTypeRef<CTFontRef> italicFont(CTFontCreateCopyWithSymbolicTraits(
+         mForSystemFont, 0.0, nullptr, kCTFontTraitItalic, kCTFontTraitItalic));
+-    if (italicFont != mForSystemFont) {
++    if (italicFont && italicFont != mForSystemFont) {
+       addToFamily(italicFont);
+     }
+ 
++    if (!hasVariationSupport) {
++      constexpr CTFontSymbolicTraits kBoldItalic =
++          kCTFontTraitBold | kCTFontTraitItalic;
++      AutoCFTypeRef<CTFontRef> boldItalicFont(
++          CTFontCreateCopyWithSymbolicTraits(mForSystemFont, 0.0, nullptr,
++                                             kBoldItalic, kBoldItalic));
++      if (boldItalicFont) {
++        addToFamily(boldItalicFont);
++      }
++    }
++
+     CFRelease(mForSystemFont);
+     mForSystemFont = nullptr;
+ 
+@@ -1122,8 +1150,13 @@ void CoreTextFontList::ActivateFontsFromDir(
+     }
+   } while (result != kCFURLEnumeratorEnd);
+ 
+-  CTFontManagerRegisterFontURLs(urls, kCTFontManagerScopeProcess, false,
+-                                nullptr);
++  if (__builtin_available(macOS 10.15, *)) {
++    CTFontManagerRegisterFontURLs(urls, kCTFontManagerScopeProcess, false,
++                                  nullptr);
++  } else {
++    CTFontManagerRegisterFontsForURLs(urls, kCTFontManagerScopeProcess,
++                                      nullptr);
++  }
+ }
+ 
+ void CoreTextFontList::ReadSystemFontList(dom::SystemFontList* aList)
+diff --git a/gfx/thebes/gfxCoreTextShaper.cpp b/gfx/thebes/gfxCoreTextShaper.cpp
+index 07ff05d9f14ba5401eb67de259feea7aa57536dc..cb135b16f12983d264e3fc98a1036e3c21fa1b91 100644
+--- a/gfx/thebes/gfxCoreTextShaper.cpp
++++ b/gfx/thebes/gfxCoreTextShaper.cpp
+@@ -19,13 +19,21 @@ using namespace mozilla::gfx;
+ // standard font descriptors that we construct the first time they're needed
+ CTFontDescriptorRef gfxCoreTextShaper::sFeaturesDescriptor[kMaxFontInstances];
+ 
++static CFStringRef sCTWritingDirectionAttributeName = nullptr;
++
++// See CTStringAttributes.h
++enum {
++    kMyCTWritingDirectionEmbedding = (0 << 1),
++    kMyCTWritingDirectionOverride = (1 << 1)
++};
++
+ // Helper to create a CFDictionary with the right attributes for shaping our
+ // text, including imposing the given directionality.
+ CFDictionaryRef gfxCoreTextShaper::CreateAttrDict(bool aRightToLeft) {
+   // Because we always shape unidirectional runs, and may have applied
+   // directional overrides, we want to force a direction rather than
+   // allowing CoreText to do its own unicode-based bidi processing.
+-  SInt16 dirOverride = kCTWritingDirectionOverride |
++  SInt16 dirOverride = kMyCTWritingDirectionOverride |
+                        (aRightToLeft ? kCTWritingDirectionRightToLeft
+                                      : kCTWritingDirectionLeftToRight);
+   CFNumberRef dirNumber =
+@@ -33,7 +41,7 @@ CFDictionaryRef gfxCoreTextShaper::CreateAttrDict(bool aRightToLeft) {
+   CFArrayRef dirArray = ::CFArrayCreate(
+       kCFAllocatorDefault, (const void**)&dirNumber, 1, &kCFTypeArrayCallBacks);
+   ::CFRelease(dirNumber);
+-  CFTypeRef attrs[] = {kCTFontAttributeName, kCTWritingDirectionAttributeName};
++  CFTypeRef attrs[] = {kCTFontAttributeName, sCTWritingDirectionAttributeName};
+   CFTypeRef values[] = {mCTFont[0], dirArray};
+   CFDictionaryRef attrDict = ::CFDictionaryCreate(
+       kCFAllocatorDefault, attrs, values, std::size(attrs),
+@@ -42,6 +50,19 @@ CFDictionaryRef gfxCoreTextShaper::CreateAttrDict(bool aRightToLeft) {
+   return attrDict;
+ }
+ 
++CFDictionaryRef
++gfxCoreTextShaper::CreateAttrDictWithoutDirection()
++{
++  CFTypeRef attrs[] = { kCTFontAttributeName };
++  CFTypeRef values[] = { mCTFont[0] };
++  CFDictionaryRef attrDict =
++      ::CFDictionaryCreate(kCFAllocatorDefault,
++                           attrs, values, std::size(attrs),
++                           &kCFTypeDictionaryKeyCallBacks,
++                           &kCFTypeDictionaryValueCallBacks);
++  return attrDict;
++}
++
+ gfxCoreTextShaper::gfxCoreTextShaper(gfxMacFont* aFont)
+     : gfxFontShaper(aFont),
+       mAttributesDictLTR(nullptr),
+@@ -49,6 +70,16 @@ gfxCoreTextShaper::gfxCoreTextShaper(gfxMacFont* aFont)
+   for (size_t i = 0; i < kMaxFontInstances; i++) {
+     mCTFont[i] = nullptr;
+   }
++  static bool sInitialized = false;
++  if (!sInitialized) {
++    CFStringRef* pstr = (CFStringRef*)
++        dlsym(RTLD_DEFAULT, "kCTWritingDirectionAttributeName");
++    if (pstr) {
++        sCTWritingDirectionAttributeName = *pstr;
++    }
++    sInitialized = true;
++  }
++
+   // Create our default CTFontRef
+   mCTFont[0] = CreateCTFontWithFeatures(
+       aFont->GetAdjustedSize(), GetFeaturesDescriptor(kDefaultFeatures));
+@@ -82,9 +113,76 @@ bool gfxCoreTextShaper::ShapeText(const char16_t* aText, uint32_t aOffset,
+   // CoreText to lay it out.
+   bool isRightToLeft = aShapedText->IsRightToLeft();
+   const UniChar* text = reinterpret_cast<const UniChar*>(aText);
+-
+-  CFStringRef stringObj = ::CFStringCreateWithCharactersNoCopy(
+-      kCFAllocatorDefault, text, aLength, kCFAllocatorNull);
++  uint32_t length = aLength;
++
++  uint32_t startOffset;
++  CFStringRef stringObj;
++  CFDictionaryRef attrObj;
++
++  if (sCTWritingDirectionAttributeName) {
++      startOffset = 0;
++      stringObj = ::CFStringCreateWithCharactersNoCopy(kCFAllocatorDefault,
++                                                       text, length,
++                                                       kCFAllocatorNull);
++    // Get an attributes dictionary suitable for shaping text in the
++    // current direction, creating it if necessary.
++    attrObj =
++        isRightToLeft ? mAttributesDictRTL : mAttributesDictLTR;
++    if (!attrObj) {
++      attrObj = CreateAttrDict(isRightToLeft);
++      (isRightToLeft ? mAttributesDictRTL : mAttributesDictLTR) = attrObj;
++    }
++  } else {
++      // OS is too old to support kCTWritingDirectionAttributeName:
++      // we need to bidi-wrap the text if the run is RTL,
++      // or if it is an LTR run but may contain (overridden) RTL chars
++      bool bidiWrap = isRightToLeft;
++      if (!bidiWrap && !aShapedText->TextIs8Bit()) {
++          uint32_t i;
++          for (i = 0; i < length; ++i) {
++              if (gfxFontUtils::PotentialRTLChar(aText[i])) {
++                  bidiWrap = true;
++                  break;
++              }
++          }
++      }
++     // If there's a possibility of any bidi, we wrap the text with
++     // direction overrides to ensure neutrals or characters that were
++     // bidi-overridden in HTML behave properly.
++     static const UniChar beginLTR[]    = { 0x202d, 0x20 };
++     static const UniChar beginRTL[]    = { 0x202e, 0x20 };
++     static const UniChar endBidiWrap[] = { 0x20, 0x2e, 0x202c };
++
++     if (bidiWrap) {
++         startOffset = isRightToLeft ? std::size(beginRTL)
++                                     : std::size(beginLTR);
++         CFMutableStringRef mutableString =
++             ::CFStringCreateMutable(kCFAllocatorDefault,
++                                     length + startOffset +
++                                         std::size(endBidiWrap));
++         ::CFStringAppendCharacters(mutableString,
++                                    isRightToLeft ? beginRTL : beginLTR,
++                                    startOffset);
++         ::CFStringAppendCharacters(mutableString, text, length);
++         ::CFStringAppendCharacters(mutableString, endBidiWrap,
++                                    std::size(endBidiWrap));
++         stringObj = mutableString;
++     } else {
++         startOffset = 0;
++         stringObj =
++             ::CFStringCreateWithCharactersNoCopy(kCFAllocatorDefault,
++                                                  text, length,
++                                                  kCFAllocatorNull);
++     }
++
++     // Get an attributes dictionary suitable for shaping text,
++     // creating it if necessary. (This dict is not LTR-specific,
++     // but we use that field to store it anyway.)
++     if (!mAttributesDictLTR) {
++         mAttributesDictLTR = CreateAttrDictWithoutDirection();
++     }
++     attrObj = mAttributesDictLTR;
++  }
+ 
+   // Figure out whether we should try to set the AAT small-caps feature:
+   // examine OpenType tags for the requested style, and see if 'smcp' is
+@@ -101,15 +199,6 @@ bool gfxCoreTextShaper::ShapeText(const char16_t* aText, uint32_t aOffset,
+   MergeFontFeatures(style, entry->mFeatureSettings, false, entry->FamilyName(),
+                     false, handleFeatureTag, &addSmallCaps);
+ 
+-  // Get an attributes dictionary suitable for shaping text in the
+-  // current direction, creating it if necessary.
+-  CFDictionaryRef attrObj =
+-      isRightToLeft ? mAttributesDictRTL : mAttributesDictLTR;
+-  if (!attrObj) {
+-    attrObj = CreateAttrDict(isRightToLeft);
+-    (isRightToLeft ? mAttributesDictRTL : mAttributesDictLTR) = attrObj;
+-  }
+-
+   FeatureFlags featureFlags = kDefaultFeatures;
+   if (IsBuggyIndicScript(aScript)) {
+     // To work around buggy Indic AAT fonts shipped with OS X,
+@@ -162,6 +251,10 @@ bool gfxCoreTextShaper::ShapeText(const char16_t* aText, uint32_t aOffset,
+   for (uint32_t runIndex = 0; runIndex < numRuns; runIndex++) {
+     CTRunRef aCTRun = (CTRunRef)::CFArrayGetValueAtIndex(glyphRuns, runIndex);
+     CFRange range = ::CTRunGetStringRange(aCTRun);
++    if (uint32_t(range.location + range.length) <= startOffset ||
++        range.location - startOffset >= aLength) {
++        continue;
++    }
+     CFDictionaryRef runAttr = ::CTRunGetAttributes(aCTRun);
+     if (runAttr != attrObj) {
+       // If Core Text manufactured a new dictionary, this may indicate
+@@ -174,7 +267,7 @@ bool gfxCoreTextShaper::ShapeText(const char16_t* aText, uint32_t aOffset,
+         // selector or join control that is otherwise unsupported,
+         // we just ignore it.
+         if (range.length == 1) {
+-          char16_t ch = aText[range.location];
++          char16_t ch = aText[range.location - startOffset];
+           if (gfxFontUtils::IsJoinControl(ch) ||
+               gfxFontUtils::IsVarSelector(ch)) {
+             continue;
+@@ -185,7 +278,7 @@ bool gfxCoreTextShaper::ShapeText(const char16_t* aText, uint32_t aOffset,
+         break;
+       }
+     }
+-    if (SetGlyphsFromRun(aShapedText, aOffset, aLength, aCTRun) != NS_OK) {
++    if (SetGlyphsFromRun(aShapedText, aOffset, aLength, aCTRun, startOffset) != NS_OK) {
+       success = false;
+       break;
+     }
+@@ -206,7 +299,7 @@ bool gfxCoreTextShaper::ShapeText(const char16_t* aText, uint32_t aOffset,
+ 
+ nsresult gfxCoreTextShaper::SetGlyphsFromRun(gfxShapedText* aShapedText,
+                                              uint32_t aOffset, uint32_t aLength,
+-                                             CTRunRef aCTRun) {
++                                             CTRunRef aCTRun, int32_t aStringOffset) {
+   typedef gfxShapedText::CompressedGlyph CompressedGlyph;
+ 
+   int32_t direction = aShapedText->IsRightToLeft() ? -1 : 1;
+@@ -228,8 +321,8 @@ nsresult gfxCoreTextShaper::SetGlyphsFromRun(gfxShapedText* aShapedText,
+   // get the source string range within the CTLine's text
+   CFRange stringRange = ::CTRunGetStringRange(aCTRun);
+   // skip the run if it is entirely outside the actual range of the font run
+-  if (stringRange.location + stringRange.length <= 0 ||
+-      stringRange.location >= wordLength) {
++  if (stringRange.location + stringRange.length - aStringOffset <= 0 ||
++      stringRange.location - aStringOffset >= wordLength) {
+     return NS_OK;
+   }
+ 
+@@ -454,14 +547,14 @@ nsresult gfxCoreTextShaper::SetGlyphsFromRun(gfxShapedText* aShapedText,
+       while (charEnd >= 0 && charToGlyph[charEnd] == NO_GLYPH) {
+         charEnd--;
+       }
+-      baseCharIndex = charEnd + stringRange.location + 1;
+-      endCharIndex = charStart + stringRange.location + 1;
++      baseCharIndex = charEnd + stringRange.location - aStringOffset + 1;
++      endCharIndex = charStart + stringRange.location - aStringOffset + 1;
+     } else {
+       while (charEnd < stringRange.length && charToGlyph[charEnd] == NO_GLYPH) {
+         charEnd++;
+       }
+-      baseCharIndex = charStart + stringRange.location;
+-      endCharIndex = charEnd + stringRange.location;
++      baseCharIndex = charStart + stringRange.location - aStringOffset;
++      endCharIndex = charEnd + stringRange.location - aStringOffset;
+     }
+ 
+     // Then we check if the clump falls outside our actual string range; if so,
+diff --git a/gfx/thebes/gfxCoreTextShaper.h b/gfx/thebes/gfxCoreTextShaper.h
+index 49a955b0c51060ffc3a3dd20a8aace72b79b512a..5655937d05da453c08770746e316c033551fb4c3 100644
+--- a/gfx/thebes/gfxCoreTextShaper.h
++++ b/gfx/thebes/gfxCoreTextShaper.h
+@@ -47,7 +47,7 @@ class gfxCoreTextShaper : public gfxFontShaper {
+   CFDictionaryRef mAttributesDictRTL;
+ 
+   nsresult SetGlyphsFromRun(gfxShapedText* aShapedText, uint32_t aOffset,
+-                            uint32_t aLength, CTRunRef aCTRun);
++                            uint32_t aLength, CTRunRef aCTRun, int32_t aStringOffset);
+ 
+   CTFontRef CreateCTFontWithFeatures(CGFloat aSize,
+                                      CTFontDescriptorRef aDescriptor);
+diff --git a/gfx/thebes/gfxFontEntry.cpp b/gfx/thebes/gfxFontEntry.cpp
+index 0cf31f45e779dd74075a74af25ae62b13961c6cf..84c3844ec7bb0449c8ceb38db51c81f828373bac 100644
+--- a/gfx/thebes/gfxFontEntry.cpp
++++ b/gfx/thebes/gfxFontEntry.cpp
+@@ -33,6 +33,23 @@
+ 
+ #include <algorithm>
+ 
++#ifndef GFX_FONT_USE_THREAD_LOCAL //for 10.6
++static void make_key(void) {
++    pthread_key_create(&lckey_fontEntry, NULL);
++}
++
++gfxFontEntry *tl_grGetFontTableCallbackData(void) {
++    pthread_once(&lckey_fontEntry_once, make_key);
++    gfxFontEntry *config = (gfxFontEntry *)pthread_getspecific(lckey_fontEntry);
++    if (!config) {
++        pthread_setspecific(lckey_fontEntry, NULL);
++    }
++    return config;
++}
++#else //10.7 and higher
++static thread_local gfxFontEntry* tl_grGetFontTableCallbackData = nullptr;
++#endif
++
+ using namespace mozilla;
+ using namespace mozilla::gfx;
+ using namespace mozilla::unicode;
+@@ -516,14 +533,16 @@ hb_blob_t* gfxFontEntry::HBGetTable(hb_face_t* face, uint32_t aTag,
+   return fontEntry->GetFontTable(aTag);
+ }
+ 
+-static thread_local gfxFontEntry* tl_grGetFontTableCallbackData = nullptr;
+-
+ class gfxFontEntryCallbacks {
+  public:
+   static tainted_gr<const void*> GrGetTable(
+       rlbox_sandbox_gr& sandbox, tainted_gr<const void*> /* aAppFaceHandle */,
+       tainted_gr<unsigned int> aName, tainted_gr<unsigned int*> aLen) {
++#ifdef GFX_FONT_USE_THREAD_LOCAL
+     gfxFontEntry* fontEntry = tl_grGetFontTableCallbackData;
++#else //10.6
++    gfxFontEntry* fontEntry = tl_grGetFontTableCallbackData();
++#endif
+     *aLen = 0;
+     tainted_gr<const void*> ret = nullptr;
+ 
+@@ -627,8 +646,11 @@ tainted_opaque_gr<gr_face*> gfxFontEntry::GetGrFace() {
+     p_faceOps->size = sizeof(*p_faceOps);
+     p_faceOps->get_table = mSandboxData->grGetTableCallback;
+     p_faceOps->release_table = mSandboxData->grReleaseTableCallback;
+-
++#ifdef GFX_FONT_USE_THREAD_LOCAL
+     tl_grGetFontTableCallbackData = this;
++#else //10.6
++    pthread_setspecific(lckey_fontEntry, this);
++#endif
+     auto face = sandbox_invoke(
+         mSandboxData->sandbox, gr_make_face_with_ops,
+         // For security, we do not pass the callback data to this arg, and use
+@@ -637,8 +659,10 @@ tainted_opaque_gr<gr_face*> gfxFontEntry::GetGrFace() {
+         // pointer which will be passed to callbacks, but never used. Let's just
+         // pass p_faceOps again, as this is a non-null tainted pointer.
+         p_faceOps /* appFaceHandle */, p_faceOps, gr_face_default);
+-    tl_grGetFontTableCallbackData = nullptr;
+     mGrFace = face.to_opaque();
++#ifdef GFX_FONT_USE_THREAD_LOCAL
++    tl_grGetFontTableCallbackData = nullptr;
++#endif
+     mGrFaceInitialized = true;
+     mSandboxData->sandbox.free_in_sandbox(p_faceOps);
+   }
+@@ -658,11 +682,15 @@ void gfxFontEntry::ReleaseGrFace(tainted_opaque_gr<gr_face*> aFace) {
+   MOZ_ASSERT(mGrFaceRefCnt > 0);
+   if (--mGrFaceRefCnt == 0) {
+     auto t_mGrFace = rlbox::from_opaque(mGrFace);
+-
++#if GFX_FONT_USE_THREAD_LOCAL
+     tl_grGetFontTableCallbackData = this;
++#else // 10.6
++    pthread_setspecific(lckey_fontEntry, this);
++#endif
+     sandbox_invoke(mSandboxData->sandbox, gr_face_destroy, t_mGrFace);
++#if GFX_FONT_USE_THREAD_LOCAL
+     tl_grGetFontTableCallbackData = nullptr;
+-
++#endif
+     t_mGrFace = nullptr;
+     mGrFace = t_mGrFace.to_opaque();
+ 
+diff --git a/gfx/thebes/gfxFontUtils.h b/gfx/thebes/gfxFontUtils.h
+index 2327717a908e2b8674ba0beaeec629a525cbc191..d87b46d840045bb333cffb2eda627efa5d939841 100644
+--- a/gfx/thebes/gfxFontUtils.h
++++ b/gfx/thebes/gfxFontUtils.h
+@@ -647,6 +647,46 @@ class gfxFontUtils {
+     return aCh == kBlackFlag && aNext >= kTagLetterA && aNext <= kTagLetterZ;
+   }
+ 
++  static inline bool IsInvalid(uint32_t ch) { return (ch == 0xFFFD); }
++
++  // Font code may want to know if there is the potential for bidi behavior
++  // to be triggered by any of the characters in a text run; this can be
++  // used to test that possibility.
++  enum {
++    kUnicodeBidiScriptsStart = 0x0590,
++    kUnicodeBidiScriptsEnd = 0x08FF,
++    kUnicodeBidiPresentationStart = 0xFB1D,
++    kUnicodeBidiPresentationEnd = 0xFEFC,
++    kUnicodeFirstHighSurrogateBlock = 0xD800,
++    kUnicodeRLM = 0x200F,
++    kUnicodeRLE = 0x202B,
++    kUnicodeRLO = 0x202E
++  };
++
++  static inline bool PotentialRTLChar(char16_t aCh) {
++    if (aCh >= kUnicodeBidiScriptsStart && aCh <= kUnicodeBidiScriptsEnd)
++      // bidi scripts Hebrew, Arabic, Syriac, Thaana, N'Ko are all encoded
++      // together
++      return true;
++
++    if (aCh == kUnicodeRLM || aCh == kUnicodeRLE || aCh == kUnicodeRLO)
++      // directional controls that trigger bidi layout
++      return true;
++
++    if (aCh >= kUnicodeBidiPresentationStart &&
++        aCh <= kUnicodeBidiPresentationEnd)
++      // presentation forms of Arabic and Hebrew letters
++      return true;
++
++    if ((aCh & 0xFF00) == kUnicodeFirstHighSurrogateBlock)
++      // surrogate that could be part of a bidi supplementary char
++      // (Cypriot, Aramaic, Phoenecian, etc)
++      return true;
++
++    // otherwise we know this char cannot trigger bidi reordering
++    return false;
++  }
++
+   // parse a simple list of font family names into
+   // an array of strings
+   static void ParseFontList(const nsACString& aFamilyList,
+diff --git a/gfx/thebes/gfxGraphiteShaper.cpp b/gfx/thebes/gfxGraphiteShaper.cpp
+index ead010d9a5b483b0f45b55a8bb9e9a0dfa5a9c73..db554d9b55395699b54f23d21af217db5f0d276a 100644
+--- a/gfx/thebes/gfxGraphiteShaper.cpp
++++ b/gfx/thebes/gfxGraphiteShaper.cpp
+@@ -57,16 +57,22 @@ gfxGraphiteShaper::~gfxGraphiteShaper() {
+   mFont->GetFontEntry()->ReleaseGrFace(mGrFace);
+ }
+ 
++#ifdef GFX_FONT_USE_THREAD_LOCAL
+ /*static*/
+ thread_local gfxGraphiteShaper::CallbackData*
+     gfxGraphiteShaper::tl_GrGetAdvanceData = nullptr;
++#endif
+ 
+ /*static*/
+ tainted_opaque_gr<float> gfxGraphiteShaper::GrGetAdvance(
+     rlbox_sandbox_gr& sandbox,
+     tainted_opaque_gr<const void*> /* appFontHandle */,
+     tainted_opaque_gr<uint16_t> t_glyphid) {
++#ifdef GFX_FONT_USE_THREAD_LOCAL
+   CallbackData* cb = tl_GrGetAdvanceData;
++#else
++  struct CallbackData* cb = tl_GrGetAdvanceData();
++#endif
+   if (!cb) {
+     // GrGetAdvance callback called unexpectedly. Just return safe value.
+     tainted_gr<float> ret = 0;
+@@ -232,10 +238,12 @@ bool gfxGraphiteShaper::ShapeText(const char16_t* aText, uint32_t aOffset,
+   auto clean_txt = MakeScopeExit([&] { mSandbox->free_in_sandbox(t_aText); });
+ 
+   rlbox::memcpy(*mSandbox, t_aText, aText, aLength * sizeof(char16_t));
+-
++#ifdef GFX_FONT_USE_THREAD_LOCAL
+   tl_GrGetAdvanceData = &mCallbackData;
+   auto clean_adv_data = MakeScopeExit([&] { tl_GrGetAdvanceData = nullptr; });
+-
++#else
++  pthread_setspecific(lckey_shaper,  &mCallbackData);
++#endif
+   tainted_gr<gr_segment*> seg =
+       sandbox_invoke(*mSandbox, gr_make_seg, mGrFont, t_mGrFace, 0, grFeatures,
+                      gr_utf16, t_aText, numChars, grBidi);
+diff --git a/gfx/thebes/gfxGraphiteShaper.h b/gfx/thebes/gfxGraphiteShaper.h
+index 40ed602bea87832a16b3f2b3bc8e812fe8e73ac4..3b3e9d309d874d2fa79ac167b2ea81049e9e3bae 100644
+--- a/gfx/thebes/gfxGraphiteShaper.h
++++ b/gfx/thebes/gfxGraphiteShaper.h
+@@ -14,6 +14,16 @@
+ struct gr_face;
+ struct gr_font;
+ struct gr_segment;
++#if !defined(MAC_OS_X_VERSION_10_7) || \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_7
++//10.6 thread local stuff
++#define GFX_FONT_USE_THREAD_LOCAL 0
++static pthread_key_t lckey_shaper, lckey_fontEntry;
++static pthread_once_t lckey_shaper_once = PTHREAD_ONCE_INIT;
++static pthread_once_t lckey_fontEntry_once = PTHREAD_ONCE_INIT;
++#else
++#define GFX_FONT_USE_THREAD_LOCAL 1
++#endif
+ 
+ class gfxGraphiteShaper : public gfxFontShaper {
+  public:
+@@ -58,9 +68,24 @@ class gfxGraphiteShaper : public gfxFontShaper {
+     // remain valid throughout our lifetime
+     gfxFont* MOZ_NON_OWNING_REF mFont;
+   };
+-
+-  CallbackData mCallbackData;
++#ifndef GFX_FONT_USE_THREAD_LOCAL // 10.6
++  static void make_key(void) {
++      pthread_key_create(&lckey_shaper, NULL);
++  }
++  struct CallbackData* CallbackData();
++  static struct CallbackData* tl_GrGetAdvanceData(void) {
++      pthread_once(&lckey_shaper_once, make_key);
++      struct CallbackData *config = (struct CallbackData *)pthread_getspecific(lckey_shaper);
++      if (!config) {
++          config = new struct CallbackData();
++          pthread_setspecific(lckey_shaper, config);
++      }
++      return config;
++  }
++#else
+   static thread_local CallbackData* tl_GrGetAdvanceData;
++#endif
++  struct CallbackData mCallbackData;
+ 
+   bool mFallbackToSmallCaps;  // special fallback for the petite-caps case
+ 
+diff --git a/gfx/thebes/gfxMacFont.cpp b/gfx/thebes/gfxMacFont.cpp
+index aa731d414d4694d86171eefcfcf1e2a1609a9267..d811711d604a33627d7770171fbd7814fbdb03a9 100644
+--- a/gfx/thebes/gfxMacFont.cpp
++++ b/gfx/thebes/gfxMacFont.cpp
+@@ -456,7 +456,7 @@ int32_t gfxMacFont::GetGlyphWidth(uint16_t aGID) {
+   }
+ 
+   CGSize advance;
+-  ::CTFontGetAdvancesForGlyphs(mCTFont, kCTFontOrientationDefault, &aGID,
++  ::CTFontGetAdvancesForGlyphs(mCTFont, kCTFontDefaultOrientation, &aGID,
+                                &advance, 1);
+   return advance.width * 0x10000;
+ }
+diff --git a/gfx/thebes/gfxPlatformMac.cpp b/gfx/thebes/gfxPlatformMac.cpp
+index 12d8567ec85aa12d47f8cf7138a8a37a01badc6b..495b0d5c8a8a294c3534b08e830d96451de7b11f 100644
+--- a/gfx/thebes/gfxPlatformMac.cpp
++++ b/gfx/thebes/gfxPlatformMac.cpp
+@@ -1058,7 +1058,7 @@ nsTArray<uint8_t> gfxPlatformMac::GetPlatformCMSOutputProfileData() {
+     return nsTArray<uint8_t>();
+   }
+ 
+-  CFDataRef iccp = ::CGColorSpaceCopyICCData(cspace);
++  CFDataRef iccp = ::CGColorSpaceCopyICCProfile(cspace);
+ 
+   ::CFRelease(cspace);
+ 
+diff --git a/gfx/wr/wr_glyph_rasterizer/src/platform/macos/font.rs b/gfx/wr/wr_glyph_rasterizer/src/platform/macos/font.rs
+index fce3e07e5b3c1d3501cfe5a95c77626b76aa6597..24912f47388d4bf54e41f67012abdce604f54b53 100644
+--- a/gfx/wr/wr_glyph_rasterizer/src/platform/macos/font.rs
++++ b/gfx/wr/wr_glyph_rasterizer/src/platform/macos/font.rs
+@@ -4,24 +4,25 @@
+ 
+ use api::{ColorF, ColorU, FontKey, FontRenderMode, FontSize, GlyphDimensions};
+ use api::{FontInstanceFlags, FontVariation, NativeFontHandle};
+-use core_foundation::data::CFData;
+ use core_foundation::base::TCFType;
+ use core_foundation::dictionary::CFDictionary;
+-use core_foundation::number::{CFNumber};
+-use core_foundation::string::CFString;
++use core_foundation::number::{CFNumber, CFNumberRef};
++use core_foundation::string::{CFString, CFStringRef};
++use core_foundation::array::{CFArray, CFArrayRef};
+ use core_foundation::url::{CFURL, kCFURLPOSIXPathStyle};
+ use core_graphics::base::{kCGImageAlphaNoneSkipFirst, kCGImageAlphaPremultipliedFirst};
+ use core_graphics::base::{kCGBitmapByteOrder32Little};
+ use core_graphics::color_space::CGColorSpace;
+ use core_graphics::context::CGContext;
+ use core_graphics::context::{CGBlendMode, CGTextDrawingMode};
++use core_graphics::data_provider::CGDataProvider;
+ use core_graphics::font::{CGFont, CGGlyph};
+ use core_graphics::geometry::{CGAffineTransform, CGPoint, CGSize};
+ use core_graphics::geometry::{CG_AFFINE_TRANSFORM_IDENTITY, CGRect};
+-use core_text::font::CTFont;
+-use core_text::font_descriptor::{CTFontDescriptor, kCTFontDefaultOrientation};
+-use core_text::font_descriptor::{kCTFontURLAttribute, kCTFontVariationAttribute};
+-use core_text::font_manager;
++use core_text;
++use core_text::font::{CTFont, CTFontRef};
++use core_text::font_descriptor::kCTFontDefaultOrientation;
++use core_text::font_descriptor::kCTFontURLAttribute;
+ use euclid::default::Size2D;
+ use crate::gamma_lut::{ColorLut, GammaLut};
+ use crate::rasterizer::{FontInstance, FontTransform, GlyphKey};
+@@ -33,7 +34,7 @@ use std::sync::Arc;
+ const INITIAL_CG_CONTEXT_SIDE_LENGTH: u32 = 32;
+ 
+ pub struct FontContext {
+-    ct_font_descs: FastHashMap<FontKey, CTFontDescriptor>,
++    cg_fonts: FastHashMap<FontKey, CGFont>,
+     // Table mapping a sized font key with variations to its instantiated CoreText font.
+     ct_fonts: FastHashMap<(FontKey, FontSize, Vec<FontVariation>), CTFont>,
+     #[allow(dead_code)]
+@@ -205,21 +206,96 @@ fn new_ct_font_with_variations(ct_font_desc: &CTFontDescriptor, size: f64, varia
+     if variations.is_empty() {
+         return ct_font;
+     }
+-    let mut vals: Vec<(CFNumber, CFNumber)> = Vec::with_capacity(variations.len() as usize);
+-    for variation in variations {
+-        vals.push((CFNumber::from(variation.tag as i64), CFNumber::from(variation.value as f64)));
++        let axes_ref = CTFontCopyVariationAxes(ct_font.as_concrete_TypeRef());
++        if axes_ref.is_null() {
++            return ct_font;
++        }
++        let axes: CFArray<CFDictionary> = TCFType::wrap_under_create_rule(axes_ref);
++        let mut vals: Vec<(CFString, CFNumber)> = Vec::with_capacity(variations.len() as usize);
++        for axis in axes.iter() {
++            if !axis.instance_of::<CFDictionary>() {
++                return ct_font;
++            }
++            let tag_val = match axis.find(kCTFontVariationAxisIdentifierKey as *const _) {
++                Some(tag_ptr) => {
++                    let tag: CFNumber = TCFType::wrap_under_get_rule(*tag_ptr as CFNumberRef);
++                    if !tag.instance_of::<CFNumber>() {
++                        return ct_font;
++                    }
++                    match tag.to_i64() {
++                        Some(val) => val,
++                        None => return ct_font,
++                    }
++                }
++                None => return ct_font,
++            };
++            let mut val = match variations.iter().find(|variation| (variation.tag as i64) == tag_val) {
++                Some(variation) => variation.value as f64,
++                None => continue,
++            };
++
++            let name: CFString = match axis.find(kCTFontVariationAxisNameKey as *const _) {
++                Some(name_ptr) => TCFType::wrap_under_get_rule(*name_ptr as CFStringRef),
++                None => return ct_font,
++            };
++            if !name.instance_of::<CFString>() {
++                return ct_font;
++            }
++
++            let min_val = match axis.find(kCTFontVariationAxisMinimumValueKey as *const _) {
++                Some(min_ptr) => {
++                    let min: CFNumber = TCFType::wrap_under_get_rule(*min_ptr as CFNumberRef);
++                    if !min.instance_of::<CFNumber>() {
++                        return ct_font;
++                    }
++                    match min.to_f64() {
++                        Some(val) => val,
++                        None => return ct_font,
++                    }
++                }
++                None => return ct_font,
++            };
++            let max_val = match axis.find(kCTFontVariationAxisMaximumValueKey as *const _) {
++                Some(max_ptr) => {
++                    let max: CFNumber = TCFType::wrap_under_get_rule(*max_ptr as CFNumberRef);
++                    if !max.instance_of::<CFNumber>() {
++                        return ct_font;
++                    }
++                    match max.to_f64() {
++                        Some(val) => val,
++                        None => return ct_font,
++                    }
++                }
++                None => return ct_font,
++            };
++            let def_val = match axis.find(kCTFontVariationAxisDefaultValueKey as *const _) {
++                Some(def_ptr) => {
++                    let def: CFNumber = TCFType::wrap_under_get_rule(*def_ptr as CFNumberRef);
++                    if !def.instance_of::<CFNumber>() {
++                        return ct_font;
++                    }
++                    match def.to_f64() {
++                        Some(val) => val,
++                        None => return ct_font,
++                    }
++                }
++                None => return ct_font,
++            };
++
++            val = val.max(min_val).min(max_val);
++            if val != def_val {
++                vals.push((name, CFNumber::from(val)));
++            }
+     }
+     if vals.is_empty() {
+         return ct_font;
+     }
+     let vals_dict = CFDictionary::from_CFType_pairs(&vals);
+-    let variation_attribute = unsafe { CFString::wrap_under_get_rule(kCTFontVariationAttribute) };
+-    let attrs_dict = CFDictionary::from_CFType_pairs(&[(variation_attribute, vals_dict)]);
+-    let ct_var_font_desc = ct_font.copy_descriptor().create_copy_with_attributes(attrs_dict.to_untyped()).unwrap();
+-    core_text::font::new_from_descriptor(&ct_var_font_desc, size)
+-
++        let cg_var_font = cg_font.create_copy_from_variations(&vals_dict).unwrap();
++        core_text::font::new_from_CGFont_with_variations(&cg_var_font, size, &vals_dict)
+ }
+ 
++}
+ // We rely on Gecko to determine whether the font may have color glyphs to avoid
+ // needing to load the font ahead of time to query its symbolic traits.
+ fn is_bitmap_font(font: &FontInstance) -> bool {
+@@ -239,7 +315,7 @@ impl FontContext {
+         let gamma = 0.0;
+ 
+         FontContext {
+-            ct_font_descs: FastHashMap::default(),
++            cg_fonts: FastHashMap::default(),
+             ct_fonts: FastHashMap::default(),
+             graphics_context: GraphicsContext::new(),
+             gamma_lut: GammaLut::new(contrast, gamma, gamma),
+@@ -247,21 +323,21 @@ impl FontContext {
+     }
+ 
+     pub fn add_raw_font(&mut self, font_key: &FontKey, bytes: Arc<Vec<u8>>, index: u32) {
+-        if self.ct_font_descs.contains_key(font_key) {
++        if self.cg_fonts.contains_key(font_key) {
+             return;
+         }
+ 
+         assert_eq!(index, 0);
+-        let data = CFData::from_arc(bytes);
+-        let ct_font_desc = match font_manager::create_font_descriptor_with_data(data) {
++        let data_provider = CGDataProvider::from_buffer(bytes);
++        let cg_font = match CGFont::from_data_provider(data_provider) {
+             Err(_) => return,
+             Ok(cg_font) => cg_font,
+         };
+-        self.ct_font_descs.insert(*font_key, ct_font_desc);
++        self.cg_fonts.insert(*font_key, cg_font);
+     }
+ 
+     pub fn add_native_font(&mut self, font_key: &FontKey, native_font_handle: NativeFontHandle) {
+-        if self.ct_font_descs.contains_key(font_key) {
++        if self.cg_fonts.contains_key(font_key) {
+             return;
+         }
+ 
+@@ -308,12 +384,12 @@ impl FontContext {
+             }
+         }
+ 
+-        self.ct_font_descs
+-            .insert(*font_key, desc);
++        self.cg_fonts
++            .insert(*font_key, CGFont::from_name(&cf_name).unwrap());
+     }
+ 
+     pub fn delete_font(&mut self, font_key: &FontKey) {
+-        if let Some(_) = self.ct_font_descs.remove(font_key) {
++        if let Some(_) = self.cg_fonts.remove(font_key) {
+             self.ct_fonts.retain(|k, _| k.0 != *font_key);
+         }
+     }
+@@ -335,8 +411,8 @@ impl FontContext {
+             match self.ct_fonts.entry((font_key, FontSize::from_f64_px(size), variations.to_vec())) {
+                 Entry::Occupied(entry) => Some((*entry.get()).clone()),
+                 Entry::Vacant(entry) => {
+-                    let ct_font_desc = self.ct_font_descs.get(&font_key)?;
+-                    let ct_font = new_ct_font_with_variations(ct_font_desc, size, variations);
++                    let cg_font = self.cg_fonts.get(&font_key)?;
++                    let ct_font = new_ct_font_with_variations(cg_font, size, variations);
+                     entry.insert(ct_font.clone());
+                     Some(ct_font)
+                 }

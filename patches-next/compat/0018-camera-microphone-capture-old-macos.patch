@@ -1,0 +1,356 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Camera and microphone on old macOS
+
+What: Camera enumeration without AVCaptureDeviceDiscoverySession (10.15),
+  WebRTC capturer and Metal view fallbacks, and camera and microphone
+  permission checks that fall back to Firefox's own prompt before 10.14
+  (where macOS has no such OS permission). Before 10.15 the screen
+  permission check ends with NOT_IMPLEMENTED; screen-capture-permission-before-10.15
+  changes that.
+Why: The newer capture and permission APIs are missing on these systems.
+OS-Range: 10.7-10.8 10.9-10.11 10.12-10.14
+Origin: Momiji commit 2f997ded7351 ("Backporting patches for macOS
+  10.7-10.14, Firefox 153.9.0esr"), github.com/aobaharuki2005/firefox, tag
+  v153.9.0-1.esr-mj; the old-macOS code descends from the firefox-dynasty
+  project.
+Security: Yes, privacy: before 10.14 macOS has no camera or microphone
+  permission, so the only gate is Firefox's per-site prompt, which stays.
+Test: on 10.10 a camera test page (webcamtests.com or a WebRTC sample)
+  asks for permission, then shows video.
+---
+ dom/media/systemservices/objc_video_capture/device_info_avfoundation.mm  | 12 ++++--
+ .../systemservices/objc_video_capture/video_capture_avfoundation.mm      | 12 ++++--
+ dom/system/mac/nsOSPermissionRequest.mm                                  | 26 +++++++++++-
+ third_party/libwebrtc/sdk/objc/base/RTCVideoCapturer.h                   |  6 +++
+ .../libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.h      |  3 ++
+ .../libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.m      |  8 +++-
+ .../libwebrtc/sdk/objc/components/renderer/metal/RTCMTLNSVideoView.m     |  5 ++-
+ third_party/libwebrtc/sdk/objc/helpers/RTCDispatcher.m                   |  9 +++++
+ widget/cocoa/nsCocoaUtils.mm                                             | 42 +++++++++++++++++++-
+ 9 files changed, 112 insertions(+), 11 deletions(-)
+
+diff --git a/dom/media/systemservices/objc_video_capture/device_info_avfoundation.mm b/dom/media/systemservices/objc_video_capture/device_info_avfoundation.mm
+index f41a02ecedfd79ad4dd1daaa5017a94db55b6995..dd5a1d88e97719a42d6d5c308b347971993bf72d 100644
+--- a/dom/media/systemservices/objc_video_capture/device_info_avfoundation.mm
++++ b/dom/media/systemservices/objc_video_capture/device_info_avfoundation.mm
+@@ -189,9 +189,15 @@ void DeviceInfoAvFoundation::EnsureCapabilitiesMap() {
+     return;
+   }
+ 
+-  for (AVCaptureDevice* device in [RTCCameraVideoCapturer
+-           captureDevicesWithDeviceTypes:[RTCCameraVideoCapturer
+-                                             defaultCaptureDeviceTypes]]) {
++  NSArray<AVCaptureDevice*>* devices;
++  if (@available(macOS 10.15, *)) {
++    devices = [RTCCameraVideoCapturer
++        captureDevicesWithDeviceTypes:
++            [RTCCameraVideoCapturer defaultCaptureDeviceTypes]];
++  } else {
++    devices = [RTCCameraVideoCapturer legacyCaptureDevices];
++  }
++  for (AVCaptureDevice* device in devices) {
+     std::string uniqueId = [NSString stdStringForString:device.uniqueID];
+     std::string name = [NSString stdStringForString:device.localizedName];
+     auto& [_, __, capabilities] = mDevicesAndCapabilities.emplace_back(
+diff --git a/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.mm b/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.mm
+index 46b8395dacc94a356e6723db310db4d6af06d661..927da0af9c3609dc2a81c8e12e1661b6733df9b0 100644
+--- a/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.mm
++++ b/dom/media/systemservices/objc_video_capture/video_capture_avfoundation.mm
+@@ -123,9 +123,15 @@ webrtc::scoped_refptr<VideoCaptureModule> VideoCaptureAvFoundation::Create(
+     Clock* _Nonnull clock, const char* _Nullable aDeviceUniqueIdUTF8) {
+   std::string uniqueId(aDeviceUniqueIdUTF8);
+ 
+-  for (AVCaptureDevice* device in [RTCCameraVideoCapturer
+-           captureDevicesWithDeviceTypes:[RTCCameraVideoCapturer
+-                                             defaultCaptureDeviceTypes]]) {
++  NSArray<AVCaptureDevice*>* devices;
++  if (@available(macOS 10.15, *)) {
++    devices = [RTCCameraVideoCapturer
++        captureDevicesWithDeviceTypes:
++            [RTCCameraVideoCapturer defaultCaptureDeviceTypes]];
++  } else {
++    devices = [RTCCameraVideoCapturer legacyCaptureDevices];
++  }
++  for (AVCaptureDevice* device in devices) {
+     if ([NSString stdStringForString:device.uniqueID] == uniqueId) {
+       webrtc::scoped_refptr<VideoCaptureModule> module(
+           new webrtc::RefCountedObject<VideoCaptureAvFoundation>(clock,
+diff --git a/dom/system/mac/nsOSPermissionRequest.mm b/dom/system/mac/nsOSPermissionRequest.mm
+index 3f0e714fa6958ae44b704fed41f6b4a509d7f1ff..d10fc4e444685845cb8caea85ec821ffd710edfb 100644
+--- a/dom/system/mac/nsOSPermissionRequest.mm
++++ b/dom/system/mac/nsOSPermissionRequest.mm
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "nsOSPermissionRequest.h"
+-
++#include "nsCocoaFeatures.h"
+ #include "mozilla/dom/Promise.h"
+ #include "nsCocoaUtils.h"
+ 
+@@ -14,24 +14,41 @@ using mozilla::dom::Promise;
+ NS_IMETHODIMP
+ nsOSPermissionRequest::GetAudioCapturePermissionState(uint16_t* aAudio) {
+   MOZ_ASSERT(aAudio);
++    if (!nsCocoaFeatures::OnMojaveOrLater()) {
++    return nsOSPermissionRequestBase::GetAudioCapturePermissionState(aAudio);
++    }
+   return nsCocoaUtils::GetAudioCapturePermissionState(*aAudio);
+ }
+ 
+ NS_IMETHODIMP
+ nsOSPermissionRequest::GetVideoCapturePermissionState(uint16_t* aVideo) {
+   MOZ_ASSERT(aVideo);
++
++  if (!nsCocoaFeatures::OnMojaveOrLater()) {
++    return nsOSPermissionRequestBase::GetVideoCapturePermissionState(aVideo);
++  }
++
++
+   return nsCocoaUtils::GetVideoCapturePermissionState(*aVideo);
+ }
+ 
+ NS_IMETHODIMP
+ nsOSPermissionRequest::GetScreenCapturePermissionState(uint16_t* aScreen) {
+   MOZ_ASSERT(aScreen);
++  if (!nsCocoaFeatures::OnMojaveOrLater()) {
++    return nsOSPermissionRequestBase::GetScreenCapturePermissionState(aScreen);
++ }
++
+   return nsCocoaUtils::GetScreenCapturePermissionState(*aScreen);
+ }
+ 
+ NS_IMETHODIMP
+ nsOSPermissionRequest::RequestVideoCapturePermission(JSContext* aCx,
+                                                      Promise** aPromiseOut) {
++  if (!nsCocoaFeatures::OnMojaveOrLater()) {
++    return nsOSPermissionRequestBase::RequestVideoCapturePermission(aCx, aPromiseOut);
++  }
++
+   RefPtr<Promise> promiseHandle;
+   nsresult rv = GetPromise(aCx, promiseHandle);
+   if (NS_FAILED(rv)) {
+@@ -46,6 +63,10 @@ nsOSPermissionRequest::RequestVideoCapturePermission(JSContext* aCx,
+ NS_IMETHODIMP
+ nsOSPermissionRequest::RequestAudioCapturePermission(JSContext* aCx,
+                                                      Promise** aPromiseOut) {
++
++  if (!nsCocoaFeatures::OnMojaveOrLater()) {
++    return nsOSPermissionRequestBase::RequestAudioCapturePermission(aCx, aPromiseOut);
++  }
+   RefPtr<Promise> promiseHandle;
+   nsresult rv = GetPromise(aCx, promiseHandle);
+   if (NS_FAILED(rv)) {
+@@ -59,5 +80,8 @@ nsOSPermissionRequest::RequestAudioCapturePermission(JSContext* aCx,
+ 
+ NS_IMETHODIMP
+ nsOSPermissionRequest::MaybeRequestScreenCapturePermission() {
++  if (!nsCocoaFeatures::OnCatalinaOrLater()) {
++    return nsOSPermissionRequestBase::MaybeRequestScreenCapturePermission();
++  }
+   return nsCocoaUtils::MaybeRequestScreenCapturePermission();
+ }
+diff --git a/third_party/libwebrtc/sdk/objc/base/RTCVideoCapturer.h b/third_party/libwebrtc/sdk/objc/base/RTCVideoCapturer.h
+index 4eafcfb643f39520bb3444b0808c7e8f18f91714..854f3bd0852a3755f45cecfe3e8ba2b927fc5a68 100644
+--- a/third_party/libwebrtc/sdk/objc/base/RTCVideoCapturer.h
++++ b/third_party/libwebrtc/sdk/objc/base/RTCVideoCapturer.h
+@@ -27,7 +27,13 @@ RTC_OBJC_EXPORT
+ RTC_OBJC_EXPORT
+ @interface RTC_OBJC_TYPE (RTCVideoCapturer) : NSObject
+ 
++#if defined(MAC_OS_X_VERSION_MIN_REQUIRED) && \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_7
++@property(nonatomic, unsafe_unretained)
++    id<RTC_OBJC_TYPE(RTCVideoCapturerDelegate)> delegate;
++#else
+ @property(nonatomic, weak) id<RTC_OBJC_TYPE(RTCVideoCapturerDelegate)> delegate;
++#endif
+ 
+ - (instancetype)initWithDelegate:
+     (id<RTC_OBJC_TYPE(RTCVideoCapturerDelegate)>)delegate;
+diff --git a/third_party/libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.h b/third_party/libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.h
+index 6aeb577b138046c5a4f0ae63e6eaa98780182c30..3e783d611f3fce08ff498553df0982b56e68b8d2 100644
+--- a/third_party/libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.h
++++ b/third_party/libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.h
+@@ -30,6 +30,9 @@ RTC_OBJC_EXPORT
+     (NSArray<AVCaptureDeviceType> *)deviceTypes;
+ // Returns list of default capture devices types
+ + (NSArray<AVCaptureDeviceType> *)defaultCaptureDeviceTypes;
++// Returns video capture devices using the API available before discovery
++// sessions were introduced.
+++ (NSArray<AVCaptureDevice *> *)legacyCaptureDevices;
+ // Returns list of formats that are supported by this class for this device.
+ + (NSArray<AVCaptureDeviceFormat *> *)supportedFormatsForDevice:
+     (AVCaptureDevice *)device;
+diff --git a/third_party/libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.m b/third_party/libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.m
+index 60b1dbbfb5a246f392412b2f863a9cbe35ef1b4a..2623d44135c55ba4aa1d1932a2ffa50ea28c5637 100644
+--- a/third_party/libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.m
++++ b/third_party/libwebrtc/sdk/objc/components/capturer/RTCCameraVideoCapturer.m
+@@ -61,14 +61,14 @@ const int64_t kNanosecondsPerSecond = 1000000000;
+ }
+ 
+ - (instancetype)initWithDelegate:
+-    (__weak id<RTC_OBJC_TYPE(RTCVideoCapturerDelegate)>)delegate {
++    (id<RTC_OBJC_TYPE(RTCVideoCapturerDelegate)>)delegate {
+   return [self initWithDelegate:delegate
+                  captureSession:[[AVCaptureSession alloc] init]];
+ }
+ 
+ // This initializer is used for testing.
+ - (instancetype)initWithDelegate:
+-                    (__weak id<RTC_OBJC_TYPE(RTCVideoCapturerDelegate)>)delegate
++                    (id<RTC_OBJC_TYPE(RTCVideoCapturerDelegate)>)delegate
+                   captureSession:(AVCaptureSession *)captureSession {
+   self = [super initWithDelegate:delegate];
+   if (self) {
+@@ -145,6 +145,10 @@ const int64_t kNanosecondsPerSecond = 1000000000;
+   return types;
+ }
+ 
+++ (NSArray<AVCaptureDevice *> *)legacyCaptureDevices {
++  return [AVCaptureDevice devicesWithMediaType:AVMediaTypeVideo];
++}
++
+ + (NSArray<AVCaptureDeviceFormat *> *)supportedFormatsForDevice:
+     (AVCaptureDevice *)device {
+   // Support opening the device in any format. We make sure it's converted to a
+diff --git a/third_party/libwebrtc/sdk/objc/components/renderer/metal/RTCMTLNSVideoView.m b/third_party/libwebrtc/sdk/objc/components/renderer/metal/RTCMTLNSVideoView.m
+index 0c5a21391f3ff4cd1be0c5d7f0bc84d54242918d..5911da5bdc7da84ca1855905c65f2239ea4cf206 100644
+--- a/third_party/libwebrtc/sdk/objc/components/renderer/metal/RTCMTLNSVideoView.m
++++ b/third_party/libwebrtc/sdk/objc/components/renderer/metal/RTCMTLNSVideoView.m
+@@ -51,7 +51,10 @@
+ #pragma mark - Private
+ 
+ + (BOOL)isMetalAvailable {
+-  return [MTLCopyAllDevices() count] > 0;
++  if (@available(macOS 10.11, *)) {
++    return [MTLCopyAllDevices() count] > 0;
++  }
++  return NO;
+ }
+ 
+ - (void)configure {
+diff --git a/third_party/libwebrtc/sdk/objc/helpers/RTCDispatcher.m b/third_party/libwebrtc/sdk/objc/helpers/RTCDispatcher.m
+index 00f292e86956783128487bc605687af794d0d42f..d56b2fe3bf06d2c54ab1c8129e4ca47e60fff7e9 100644
+--- a/third_party/libwebrtc/sdk/objc/helpers/RTCDispatcher.m
++++ b/third_party/libwebrtc/sdk/objc/helpers/RTCDispatcher.m
+@@ -36,6 +36,10 @@ static dispatch_queue_t kNetworkMonitorQueue = nil;
+ 
+ + (BOOL)isOnQueueForType:(RTCDispatcherQueueType)dispatchType {
+   dispatch_queue_t targetQueue = [self dispatchQueueForType:dispatchType];
++#if defined(MAC_OS_X_VERSION_MIN_REQUIRED) && \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_9
++  if (@available(macOS 10.9, *)) {
++#endif
+   const char* targetLabel = dispatch_queue_get_label(targetQueue);
+   const char* currentLabel =
+       dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
+@@ -45,6 +49,11 @@ static dispatch_queue_t kNetworkMonitorQueue = nil;
+            @"Label is required for the current queue.");
+ 
+   return strcmp(targetLabel, currentLabel) == 0;
++#if defined(MAC_OS_X_VERSION_MIN_REQUIRED) && \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_9
++  }
++  return dispatch_get_current_queue() == targetQueue;
++#endif
+ }
+ 
+ #pragma mark - Private
+diff --git a/widget/cocoa/nsCocoaUtils.mm b/widget/cocoa/nsCocoaUtils.mm
+index f03defa4f2bcb759a5f3563ab0e63801bcc9e761..2c54f547c151114d007434b414bef9290e5841d6 100644
+--- a/widget/cocoa/nsCocoaUtils.mm
++++ b/widget/cocoa/nsCocoaUtils.mm
+@@ -1220,6 +1220,33 @@ bool nsCocoaUtils::ShouldMinimizeOnTitlebarDoubleClick() {
+   return [value1 isKindOfClass:[NSValue class]] && [value1 boolValue];
+ }
+ 
++// AVAuthorizationStatus is not needed unless we are running on 10.14.
++// However, on pre-10.14 SDK's, AVAuthorizationStatus and its enum values
++// are both defined and prohibited from use by compile-time checks. We
++// define a copy of AVAuthorizationStatus to allow compilation on pre-10.14
++// SDK's. The enum values must match what is defined in the 10.14 SDK.
++// We use ASSERTS for 10.14 SDK builds to check the enum values match.
++enum GeckoAVAuthorizationStatus : NSInteger {
++  GeckoAVAuthorizationStatusNotDetermined = 0,
++  GeckoAVAuthorizationStatusRestricted = 1,
++  GeckoAVAuthorizationStatusDenied = 2,
++  GeckoAVAuthorizationStatusAuthorized = 3
++};
++
++#if !defined(MAC_OS_X_VERSION_10_14) || MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_X_VERSION_10_14
++// Define authorizationStatusForMediaType: as returning
++// GeckoAVAuthorizationStatus instead of AVAuthorizationStatus to allow
++// compilation on pre-10.14 SDK's.
++@interface AVCaptureDevice (GeckoAVAuthorizationStatus)
+++ (GeckoAVAuthorizationStatus)authorizationStatusForMediaType:(AVMediaType)mediaType;
++@end
++
++@interface AVCaptureDevice (WithCompletionHandler)
+++ (void)requestAccessForMediaType:(AVMediaType)mediaType
++                completionHandler:(void (^)(BOOL granted))handler;
++@end
++
++#endif
+ 
+ static const char* AVMediaTypeToString(AVMediaType aType) {
+   if (aType == AVMediaTypeVideo) {
+@@ -1258,7 +1285,7 @@ static void LogAuthorizationStatus(AVMediaType aType, int aState) {
+ 
+ static nsresult GetPermissionState(AVMediaType aMediaType, uint16_t& aState) {
+   MOZ_ASSERT(aMediaType == AVMediaTypeVideo || aMediaType == AVMediaTypeAudio);
+-
++  if (@available(macOS 10.14, *)) {
+   AVAuthorizationStatus authStatus = static_cast<AVAuthorizationStatus>(
+       [AVCaptureDevice authorizationStatusForMediaType:aMediaType]);
+   LogAuthorizationStatus(aMediaType, authStatus);
+@@ -1283,6 +1310,9 @@ static nsresult GetPermissionState(AVMediaType aMediaType, uint16_t& aState) {
+   }
+ }
+ 
++  return NS_ERROR_NOT_IMPLEMENTED;
++}
++
+ nsresult nsCocoaUtils::GetVideoCapturePermissionState(
+     uint16_t& aPermissionState) {
+   return GetPermissionState(AVMediaTypeVideo, aPermissionState);
+@@ -1303,6 +1333,7 @@ nsresult nsCocoaUtils::GetScreenCapturePermissionState(
+     uint16_t& aPermissionState) {
+   aPermissionState = nsIOSPermissionRequest::PERMISSION_STATE_NOTDETERMINED;
+ 
++  if (@available(macOS 10.15, *)) {
+   if (!StaticPrefs::media_macos_screenrecording_oscheck_enabled()) {
+     aPermissionState = nsIOSPermissionRequest::PERMISSION_STATE_AUTHORIZED;
+     LOG("screen authorization status: authorized (test disabled via pref)");
+@@ -1401,6 +1432,10 @@ nsresult nsCocoaUtils::GetScreenCapturePermissionState(
+   return NS_OK;
+ }
+ 
++  LOG("GetScreenCapturePermissionState(): nothing to do, not on 10.15+");
++  return NS_ERROR_NOT_IMPLEMENTED;
++}
++
+ nsresult nsCocoaUtils::RequestVideoCapturePermission(
+     RefPtr<Promise>& aPromise) {
+   MOZ_ASSERT(NS_IsMainThread());
+@@ -1431,6 +1466,7 @@ nsresult nsCocoaUtils::RequestCapturePermission(
+   MOZ_ASSERT(aType == AVMediaTypeVideo || aType == AVMediaTypeAudio);
+   LOG("RequestCapturePermission(%s)", AVMediaTypeToString(aType));
+ 
++  if (@available(macOS 10.14, *)) {
+   sMediaCaptureMutex.Lock();
+ 
+   // Initialize our list of promises on first invocation
+@@ -1458,6 +1494,10 @@ nsresult nsCocoaUtils::RequestCapturePermission(
+   return NS_OK;
+ }
+ 
++  return NS_ERROR_NOT_IMPLEMENTED;
++
++}
++
+ //
+ // Audio capture request completion handler. Called from an arbitrary
+ // dispatch queue.

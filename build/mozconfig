@@ -1,0 +1,57 @@
+# omb mozconfig. Every tool is named by path from the unpacked lock inputs; nothing is fetched while building.
+# build.sh exports: OMB_TOOLCHAINS OMB_OBJ OMB_SDK OMB_BUILD_ROOT OMB_APP_NAME OMB_BRANDING_DIR OMB_DEPLOYMENT_TARGET MOZ_BUILD_DATE
+T="$OMB_TOOLCHAINS"
+mk_add_options MOZ_OBJDIR="$OMB_OBJ"
+mk_add_options "export PATH=$T/clang/bin:$T/rustc/bin:$T/cbindgen:$T/nasm:$T/node/bin:/usr/bin:/bin"
+
+ac_add_options --enable-application=browser
+ac_add_options --target=x86_64-apple-darwin
+ac_add_options --disable-bootstrap
+
+# Toolchains: Mozilla's own builds of clang, Rust, cbindgen, nasm and node (build/locks/*.lock, docs/PROVENANCE.md)
+export CC="$T/clang/bin/clang" CXX="$T/clang/bin/clang++"
+export HOST_CC="$T/clang/bin/clang" HOST_CXX="$T/clang/bin/clang++"
+export RUSTC="$T/rustc/bin/rustc" CARGO="$T/rustc/bin/cargo"
+export CBINDGEN="$T/cbindgen/cbindgen" NASM="$T/nasm/nasm" NODEJS="$T/node/bin/node"
+ac_add_options --with-macos-sdk="$OMB_SDK"
+ac_add_options --with-host-sysroot="$T/sysroot-x86_64-linux-gnu"
+ac_add_options --with-wasi-sysroot="$T/sysroot-wasm32-wasi"
+
+# Old Macs: oldest OS the binaries may load on, and the Core 2 instruction set (the first Intel Macs that run 10.9 to 10.11)
+export MACOSX_DEPLOYMENT_TARGET="$OMB_DEPLOYMENT_TARGET"
+export CFLAGS="-march=core2" CXXFLAGS="-march=core2"
+# Rust raises any deployment target below 10.12 to 10.12; for the programs rustc links itself (nmhproxy), the
+# link-arg sets the minimum OS they declare back to ours, like every other binary in the app.
+# Generic code from Rust's standard library is compiled into our crates under the path of the toolchain's rust-src
+# (rustc maps the library's /rustc/<commit>/ paths back to it when that folder exists); the remap names it
+# /rustc/<commit>/ again, as Rust's own builds do, so the app does not depend on where we build (docs/PROVENANCE.md).
+OMB_RUSTC_COMMIT="$("$T/rustc/bin/rustc" -vV | sed -n 's/^commit-hash: //p')"
+export RUSTFLAGS="-C target-cpu=core2 -C link-arg=--target=x86_64-apple-macos$OMB_DEPLOYMENT_TARGET --remap-path-prefix=$T/rustc/lib/rustlib/src/rust=/rustc/$OMB_RUSTC_COMMIT"
+# about:buildconfig names the build folder as /omb/w wherever it is (ours/0008-build-folder-out-of-app-files.patch)
+export OMB_BUILD_ROOT
+export LDFLAGS="-Wl,-headerpad_max_install_names"
+
+# Name and branding (brand/brand.conf)
+ac_add_options --with-app-name="$OMB_APP_NAME"
+ac_add_options --with-branding="$OMB_BRANDING_DIR"
+
+# As Mozilla's release builds (build/mozconfig.rust), with source paths mapped so outputs do not depend on where we build
+ac_add_options --enable-rust-simd
+ac_add_options --enable-path-remapping=c,rust
+ac_add_options --enable-optimize
+ac_add_options --disable-debug
+ac_add_options --disable-debug-symbols
+
+# Not built: crash reporter (sends to Mozilla's servers), tests, the ONNX runtime binary (local AI features fall back to
+# their WebAssembly path). The updater is off here and on in patches/hardening/services.mozconfig, read below, when
+# OMB_UPDATER=1 (release builds: our certificates, channel id and update address; docs/UPDATES.md)
+ac_add_options --disable-crashreporter
+ac_add_options --disable-updater
+ac_add_options --disable-tests
+ac_add_options --without-onnx-runtime
+
+# Build options owned by other parts of the repository sit next to their patches (patches/**/*.mozconfig) and are
+# read here, in name order, so the options and the patches that need them change together.
+for f in $(cd "$OMB_REPO" && find patches -name '*.mozconfig' 2>/dev/null | LC_ALL=C sort); do
+  . "$OMB_REPO/$f"
+done

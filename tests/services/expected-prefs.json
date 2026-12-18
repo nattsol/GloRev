@@ -1,0 +1,109 @@
+{
+ "about": "Default preferences our build ships (docs/SERVICES.md), checked live by smoke/smoke.py services-defaults: each name maps to [expected default value, expected locked]. A user value set on the test profile fails the check too. asrouter_providers_off lists message providers that must be disabled.",
+ "prefs": {
+  "devtools.chrome.enabled": [
+   false,
+   false
+  ],
+  "devtools.debugger.remote-enabled": [
+   false,
+   false
+  ],
+  "devtools.selfxss.count": [
+   0,
+   false
+  ],
+  "browser.dom.window.dump.enabled": [
+   false,
+   false
+  ],
+  "devtools.console.stdout.chrome": [
+   false,
+   false
+  ],
+  "xpinstall.signatures.required": [
+   true,
+   false
+  ],
+  "extensions.langpacks.signatures.required": [
+   true,
+   false
+  ],
+  "extensions.dataCollectionPermissions.enabled": [
+   true,
+   false
+  ],
+  "extensions.sideloadScopes": [
+   1,
+   false
+  ],
+  "browser.safebrowsing.downloads.remote.enabled": [
+   false,
+   false
+  ],
+  "browser.safebrowsing.malware.enabled": [
+   true,
+   false
+  ],
+  "browser.safebrowsing.phishing.enabled": [
+   true,
+   false
+  ],
+  "browser.safebrowsing.downloads.enabled": [
+   true,
+   false
+  ],
+  "app.normandy.enabled": [
+   false,
+   false
+  ],
+  "app.normandy.api_url": [
+   "",
+   false
+  ],
+  "nimbus.rollouts.enabled": [
+   false,
+   false
+  ],
+  "browser.newtabpage.activity-stream.asrouter.userprefs.cfr.addons": [
+   false,
+   false
+  ],
+  "browser.newtabpage.activity-stream.asrouter.userprefs.cfr.features": [
+   false,
+   false
+  ],
+  "browser.newtabpage.activity-stream.showSponsored": [
+   false,
+   false
+  ],
+  "browser.newtabpage.activity-stream.system.showSponsored": [
+   false,
+   false
+  ],
+  "browser.newtabpage.activity-stream.showSponsoredTopSites": [
+   false,
+   false
+  ],
+  "browser.topsites.contile.enabled": [
+   false,
+   false
+  ],
+  "browser.urlbar.suggest.quicksuggest.sponsored": [
+   false,
+   true
+  ],
+  "browser.safebrowsing.provider.google5.lists": [
+   "goog-phish-proto,googpub-phish-proto,goog-malware-proto,goog-unwanted-proto,goog-harmful-proto,goog-globalcache-proto",
+   false
+  ],
+  "browser.safebrowsing.provider.google4.lists": [
+   "goog-phish-proto,googpub-phish-proto,goog-malware-proto,goog-unwanted-proto,goog-harmful-proto",
+   false
+  ]
+ },
+ "asrouter_providers_off": [
+  "browser.newtabpage.activity-stream.asrouter.providers.cfr",
+  "browser.newtabpage.activity-stream.asrouter.providers.messaging-experiments"
+ ]
+}

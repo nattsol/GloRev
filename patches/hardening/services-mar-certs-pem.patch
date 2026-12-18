@@ -1,0 +1,68 @@
+Subject: [hardening] Updater trusts our signing certificates, not Mozilla's
+
+What: For the beta, release and esr update channels, the updater compiles in the
+  certificates update_primary.pem and update_secondary.pem (in
+  toolkit/mozapps/update/updater/) instead of Mozilla's release_primary.der and
+  release_secondary.der. gen_cert_header.py learns to read a PEM certificate, so
+  the certificates travel as reviewable text. The certificate files themselves
+  are added by services-mar-certs.patch, which update/make-mar-keys.sh
+  writes when the project's signing keys are made. Until that patch is in the
+  series, a build with --enable-updater on the esr channel fails at this step,
+  on purpose: no build can ship trusting a missing or test key.
+Why an old macOS needs it: it does not. Mozilla's certificates verify Mozilla's
+  update files; ours must verify ours. Without this, the updater would accept
+  only files signed by Mozilla, which never match our build.
+OS versions: all.
+Origin: ours. The same change Waterfox makes (its moz.build points at its own
+  release_primary.der); Zen copies its certificate over Mozilla's file instead.
+Security-relevant: yes. These certificates are what makes a compromise of the
+  release host alone unable to deliver code (docs/UPDATES.md).
+How to tell it works: the DER bytes of update_primary.pem appear verbatim in
+  Contents/MacOS/updater.app/Contents/MacOS/org.mozilla.updater; Mozilla's
+  release_primary.der bytes do not. An update file signed with another key fails
+  with CERT_VERIFY_ERROR in the update log.
+---
+diff --git a/toolkit/mozapps/update/updater/gen_cert_header.py b/toolkit/mozapps/update/updater/gen_cert_header.py
+index da78cad674e2151c14e59c7dc3210ac9e888b860..dd5f4d81407071651489cf1fe3b6c494178cfbe1 100644
+--- a/toolkit/mozapps/update/updater/gen_cert_header.py
++++ b/toolkit/mozapps/update/updater/gen_cert_header.py
+@@ -16,10 +16,23 @@ def file_byte_generator(filename, block_size=512):
+                 break
+ 
+ 
++def pem_to_der(in_filename):
++    import base64
++
++    lines = open(in_filename).read().strip().splitlines()
++    assert lines[0] == "-----BEGIN CERTIFICATE-----", in_filename
++    assert lines[-1] == "-----END CERTIFICATE-----", in_filename
++    return base64.b64decode("".join(lines[1:-1]), validate=True)
++
++
+ def create_header(out_fh, in_filename):
+     assert out_fh.name.endswith(".h")
+     array_name = os.path.basename(out_fh.name)[:-2] + "Data"
+-    hexified = ["0x%02x" % byte for byte in file_byte_generator(in_filename)]
++    if in_filename.endswith(".pem"):
++        cert_bytes = pem_to_der(in_filename)
++    else:
++        cert_bytes = file_byte_generator(in_filename)
++    hexified = ["0x%02x" % byte for byte in cert_bytes]
+ 
+     print("const uint8_t " + array_name + "[] = {", file=out_fh)
+     print(", ".join(hexified), file=out_fh)
+diff --git a/toolkit/mozapps/update/updater/moz.build b/toolkit/mozapps/update/updater/moz.build
+index 7e362df573ab892befda9e12d75d20a5bd5842ef..19936c14834f62dcab8cdc9076957724c7ed24b6 100644
+--- a/toolkit/mozapps/update/updater/moz.build
++++ b/toolkit/mozapps/update/updater/moz.build
+@@ -65,8 +65,8 @@ dep1_cert.script = "gen_cert_header.py:create_header"
+ dep2_cert.script = "gen_cert_header.py:create_header"
+ 
+ if CONFIG["MOZ_UPDATE_CHANNEL"] in ("beta", "release", "esr"):
+-    primary_cert.inputs += ["release_primary.der"]
+-    secondary_cert.inputs += ["release_secondary.der"]
++    primary_cert.inputs += ["update_primary.pem"]
++    secondary_cert.inputs += ["update_secondary.pem"]
+ elif CONFIG["MOZ_UPDATE_CHANNEL"] in (
+     "nightly",
+     "aurora",

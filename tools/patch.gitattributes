@@ -1,0 +1,4 @@
+# Used by tools/series.py export and tools/momiji-import/gen.py when writing patches.
+# Cargo checksum lists are machine-made sha256 lists that secret scanners mistake for keys; cargo verifies
+# them against the crate files at build time, so they travel as binary diffs (apply with git apply).
+**/.cargo-checksum.json binary

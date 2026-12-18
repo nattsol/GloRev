@@ -1,0 +1,29 @@
+{
+  "about": "Apple's free OS X installers, used to build export lists on the user's machine. Nothing here is Apple's: only where Apple serves each file and what it must hash to. Sizes and SHA-256 taken 2026-12-17 from files downloaded from these addresses; each file's installer package was verified as signed by Apple (applesig.py). The 10.13 and 10.14 packages also match the SHA-1 table-of-contents digest in Apple's software-update catalog, and the 10.14 package matches Apple's chunked integrity data in every chunk.",
+  "listed_on": "https://support.apple.com/en-us/102662 (10.7, 10.8, 10.10, 10.11, 10.12); https://swscan.apple.com/content/catalogs/others/index-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog.gz (10.13, 10.14)",
+  "sources": {
+    "10.7": {"version": "10.7.5", "build": "11G63", "file": "Lion-InstallMacOSX.dmg",
+             "url": "https://updates.cdn-apple.com/2021/macos/041-7683-20210614-E610947E-C7CE-46EB-8860-D26D71F0D3EA/InstallMacOSX.dmg",
+             "size": 4720237409, "sha256": "db0b2300de719fa3e4ee132b55afd4e689211ad5332760fe5fe7a30351c9e75c"},
+    "10.8": {"version": "10.8.5", "build": "12F45", "file": "MountainLion-InstallMacOSX.dmg",
+             "url": "https://updates.cdn-apple.com/2021/macos/031-0627-20210614-90D11F33-1A65-42DD-BBEA-E1D9F43A6B3F/InstallMacOSX.dmg",
+             "size": 4449317520, "sha256": "b006a6d63f20d0b369493469699d42d5cbca91c295b40b273f6fe9eeca3484ce"},
+    "10.10": {"version": "10.10.5", "file": "Yosemite-InstallMacOSX.dmg",
+              "url": "http://updates-http.cdn-apple.com/2019/cert/061-41343-20191023-02465f92-3ab5-4c92-bfe2-b725447a070d/InstallMacOSX.dmg",
+              "size": 5718074248, "sha256": "de869907ce4289fe948cbd2dea7479ff9c369bbf47b06d5cb5290d78fb2932c6"},
+    "10.11": {"version": "10.11.6", "file": "ElCapitan-InstallMacOSX.dmg",
+              "url": "http://updates-http.cdn-apple.com/2019/cert/061-41424-20191024-218af9ec-cf50-4516-9011-228c78eda3d2/InstallMacOSX.dmg",
+              "size": 6204629298, "sha256": "bca6d2b699fc03e7876be9c9185d45bf4574517033548a47cb0d0938c5732d59"},
+    "10.12": {"version": "10.12.6", "file": "Sierra-InstallOS.dmg",
+              "url": "http://updates-http.cdn-apple.com/2019/cert/061-39476-20191023-48f365f4-0015-4c41-9f44-39d3d2aca067/InstallOS.dmg",
+              "size": 5007882126, "sha256": "c793c9aae9b59302b4b01a52aad387d7e4873cf00c48352afc1ffcc826cb0208"},
+    "10.13": {"version": "10.13.6", "build": "17G66", "file": "HighSierra-10.13.6-InstallESDDmg.pkg",
+              "url": "http://swcdn.apple.com/content/downloads/06/50/041-91758-A_M8T44LH2AW/b5r4og05fhbgatve4agwy4kgkzv07mdid9/InstallESDDmg.pkg",
+              "size": 4722014048, "sha256": "f922284fc560d34eca84752ae9c030d2c37ff00115ed87b32baaf78d98ebb1bf",
+              "catalog_product": "041-91758", "catalog_toc_sha1": "280932d837dc64632cd2ac949ed23058dcf8ec35"},
+    "10.14": {"version": "10.14.6", "build": "18G103", "file": "Mojave-10.14.6-InstallESDDmg.pkg",
+              "url": "http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/InstallESDDmg.pkg",
+              "size": 5544818527, "sha256": "defd3e8fdaaed4b816ebdd7fdd92ebc44f12410a0deeb93e34486c3d7390ffb7",
+              "catalog_product": "061-26589", "catalog_toc_sha1": "47e93a4e333100cdd1e1d2d7da1ff5fdb42e51d3"}
+  }
+}

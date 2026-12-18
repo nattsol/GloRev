@@ -1,0 +1,1856 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: code that only serves OS X 10.7 and 10.8
+
+Excluded: The parts of Momiji's old-macOS work that only run on OS X 10.7
+  and 10.8: the VideoDecodeAcceleration (VDA) H.264 decoder (used only
+  where VideoToolbox is missing), the printer list through cupsGetDests,
+  Lion's realloc(NULL) zone fix, nib loading before 10.8 in the updater, the
+  cc crate's 10.7 floor, and Objective-C dictionary and array subscripts
+  rewritten as method calls (Lion's Foundation lacks subscripting; each
+  block checked mechanically to be a pure rewrite). Our builds target 10.9
+  (Info.plist says so), so none of it could run.
+Kept in compat on purpose: 10.7 and 10.8 branches interleaved with code newer
+  systems run (IPC fallbacks in compat/0006, GL workarounds in 0009,
+  OnLion/OnMountainLion branches in 0012 and 0013).
+Origin: Momiji commit 2f997ded7351. Mozilla removed the VDA decoder in bug
+  1287370 (Firefox 50).
+---
+ accessible/mac/MOXAccessibleBase.mm              |  46 +-
+ accessible/mac/MOXTextMarkerDelegate.mm          |  12 +-
+ accessible/mac/mozAccessible.mm                  |   2 +-
+ accessible/xpcom/xpcAccessibleMacInterface.mm    |   6 +-
+ dom/media/platforms/apple/AppleDecoderModule.cpp |  10 +
+ dom/media/platforms/apple/AppleDecoderModule.h   |   1 +
+ dom/media/platforms/apple/AppleVDADecoder.cpp    | 669 ++++++++++++++++++++
+ dom/media/platforms/apple/AppleVDADecoder.h      | 181 ++++++
+ dom/media/platforms/apple/AppleVDAFunctions.h    |  12 +
+ dom/media/platforms/apple/AppleVDALinker.cpp     | 104 +++
+ dom/media/platforms/apple/AppleVDALinker.h       |  49 ++
+ dom/media/platforms/apple/AppleVTDecoder.h       |   1 +
+ dom/media/platforms/moz.build                    |   3 +
+ dom/webauthn/MacOSWebAuthnService.mm             |   2 +-
+ gfx/layers/NativeLayerCA.mm                      |   2 +-
+ memory/build/Zone.c                              |   4 +
+ netwerk/protocol/http/MicrosoftEntraSSOUtils.mm  |  16 +-
+ third_party/rust/cc/.cargo-checksum.json         | Bin 3095 -> 3096 bytes
+ third_party/rust/cc/src/lib.rs                   |   2 +-
+ toolkit/components/remote/nsMacRemoteServer.mm   |   4 +-
+ toolkit/mozapps/update/updater/progressui_osx.mm |   5 +
+ widget/cocoa/nsCocoaWindow.mm                    |   4 +-
+ widget/cocoa/nsMacDockSupport.mm                 |   4 +-
+ widget/cocoa/nsTouchBar.mm                       |  32 +-
+ widget/nsPrinterListCUPS.cpp                     |  35 +-
+ xpcom/base/nsMacPreferencesReader.mm             |  10 +-
+ 26 files changed, 1144 insertions(+), 72 deletions(-)
+
+diff --git a/accessible/mac/MOXAccessibleBase.mm b/accessible/mac/MOXAccessibleBase.mm
+index ad34afb16795327db2e020337ccf76f02fa20873..fd2e3b90b8b0177db54cb018c353be99a94601cb 100644
+--- a/accessible/mac/MOXAccessibleBase.mm
++++ b/accessible/mac/MOXAccessibleBase.mm
+@@ -102,7 +102,7 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+   }
+ 
+   NSMutableArray* attributes =
+-      attributesForEachClass [[self class]]
++      [attributesForEachClass objectForKey:[self class]]
+           ?: [[[NSMutableArray alloc] init] autorelease];
+ 
+   NSDictionary* getters = mac::AttributeGetters();
+@@ -110,7 +110,7 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+     // Go through all our attribute getters, if they are supported by this class
+     // advertise the attribute name.
+     for (NSString* attribute in getters) {
+-      SEL selector = NSSelectorFromString(getters[attribute]);
++      SEL selector = NSSelectorFromString([getters objectForKey:attribute]);
+       if ([self isSelectorSupported:selector]) {
+         [attributes addObject:attribute];
+       }
+@@ -141,8 +141,8 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+ 
+   id value = nil;
+   NSDictionary* getters = mac::AttributeGetters();
+-  if (getters[attribute]) {
+-    SEL selector = NSSelectorFromString(getters[attribute]);
++  if ([getters objectForKey:attribute]) {
++    SEL selector = NSSelectorFromString([getters objectForKey:attribute]);
+     if ([self isSelectorSupported:selector]) {
+       value = [self performSelector:selector];
+     }
+@@ -151,8 +151,8 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+     // attribute and call the associated selector on the delegate
+     // if so.
+     NSDictionary* textMarkerGetters = mac::TextAttributeGetters();
+-    if (textMarkerGetters[attribute]) {
+-      SEL selector = NSSelectorFromString(textMarkerGetters[attribute]);
++    if ([textMarkerGetters objectForKey:attribute]) {
++      SEL selector = NSSelectorFromString([textMarkerGetters objectForKey:attribute]);
+       if ([textMarkerDelegate respondsToSelector:selector]) {
+         value = [textMarkerDelegate performSelector:selector];
+       }
+@@ -173,7 +173,7 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+     NSMutableArray* arr =
+         [[[NSMutableArray alloc] initWithCapacity:arrSize] autorelease];
+     for (NSUInteger i = 0; i < arrSize; i++) {
+-      id<mozAccessible> mozAcc = GetObjectOrRepresentedView(value[i]);
++      id<mozAccessible> mozAcc = GetObjectOrRepresentedView([value objectAtIndex:i]);
+       if ([mozAcc isAccessibilityElement]) {
+         [arr addObject:mozAcc];
+       }
+@@ -210,16 +210,16 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+   }
+ 
+   NSDictionary* setters = mac::AttributeSetters();
+-  if (setters[attribute]) {
+-    SEL selector = NSSelectorFromString(setters[attribute]);
++  if ([setters objectForKey:attribute]) {
++    SEL selector = NSSelectorFromString([setters objectForKey:attribute]);
+     if ([self isSelectorSupported:selector]) {
+       return YES;
+     }
+   } else if (id textMarkerDelegate = [self moxTextMarkerDelegate]) {
+     // If we have a delegate, check text setters on delegate
+     NSDictionary* textMarkerSetters = mac::TextAttributeSetters();
+-    if (textMarkerSetters[attribute]) {
+-      SEL selector = NSSelectorFromString(textMarkerSetters[attribute]);
++    if ([textMarkerSetters objectForKey:attribute]) {
++      SEL selector = NSSelectorFromString([textMarkerSetters objectForKey:attribute]);
+       if ([textMarkerDelegate respondsToSelector:selector]) {
+         return YES;
+       }
+@@ -240,8 +240,8 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+       value);
+ 
+   NSDictionary* setters = mac::AttributeSetters();
+-  if (setters[attribute]) {
+-    SEL selector = NSSelectorFromString(setters[attribute]);
++  if ([setters objectForKey:attribute]) {
++    SEL selector = NSSelectorFromString([setters objectForKey:attribute]);
+     if ([self isSelectorSupported:selector]) {
+       [self performSelector:selector withObject:value];
+     }
+@@ -250,8 +250,8 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+     // attribute and call the associated selector on the delegate
+     // if so.
+     NSDictionary* textMarkerSetters = mac::TextAttributeSetters();
+-    if (textMarkerSetters[attribute]) {
+-      SEL selector = NSSelectorFromString(textMarkerSetters[attribute]);
++    if ([textMarkerSetters objectForKey:attribute]) {
++      SEL selector = NSSelectorFromString([textMarkerSetters objectForKey:attribute]);
+       if ([textMarkerDelegate respondsToSelector:selector]) {
+         [textMarkerDelegate performSelector:selector withObject:value];
+       }
+@@ -272,7 +272,7 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+ 
+   NSDictionary* actions = mac::Actions();
+   for (NSString* action in actions) {
+-    SEL selector = NSSelectorFromString(actions[action]);
++    SEL selector = NSSelectorFromString([actions objectForKey:action]);
+     if ([self isSelectorSupported:selector]) {
+       [actionNames addObject:action];
+     }
+@@ -293,8 +293,8 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+   LOG(LogLevel::Debug, @"%@ performAction %@ ", self, action);
+ 
+   NSDictionary* actions = mac::Actions();
+-  if (actions[action]) {
+-    SEL selector = NSSelectorFromString(actions[action]);
++  if ([actions objectForKey:action]) {
++    SEL selector = NSSelectorFromString([actions objectForKey:action]);
+     if ([self isSelectorSupported:selector]) {
+       [self performSelector:selector];
+     }
+@@ -322,7 +322,7 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+ 
+   NSDictionary* attributes = mac::ParameterizedAttributeGetters();
+   for (NSString* attribute in attributes) {
+-    SEL selector = NSSelectorFromString(attributes[attribute]);
++    SEL selector = NSSelectorFromString([attributes objectForKey:attribute]);
+     if ([self isSelectorSupported:selector]) {
+       [attributeNames addObject:attribute];
+     }
+@@ -350,8 +350,8 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+   id value = nil;
+ 
+   NSDictionary* getters = mac::ParameterizedAttributeGetters();
+-  if (getters[attribute]) {
+-    SEL selector = NSSelectorFromString(getters[attribute]);
++  if ([getters objectForKey:attribute]) {
++    SEL selector = NSSelectorFromString([getters objectForKey:attribute]);
+     if ([self isSelectorSupported:selector]) {
+       value = [self performSelector:selector withObject:parameter];
+     }
+@@ -360,8 +360,8 @@ mozilla::LogModule* GetMacAccessibilityLog() {
+     // attribute and call the associated selector on the delegate
+     // if so.
+     NSDictionary* textMarkerGetters = mac::ParameterizedTextAttributeGetters();
+-    if (textMarkerGetters[attribute]) {
+-      SEL selector = NSSelectorFromString(textMarkerGetters[attribute]);
++    if ([textMarkerGetters objectForKey:attribute]) {
++      SEL selector = NSSelectorFromString([textMarkerGetters objectForKey:attribute]);
+       if ([textMarkerDelegate respondsToSelector:selector]) {
+         value = [textMarkerDelegate performSelector:selector
+                                          withObject:parameter];
+diff --git a/accessible/mac/MOXTextMarkerDelegate.mm b/accessible/mac/MOXTextMarkerDelegate.mm
+index 36e6d1dd6c447158fa78ff34364459877cb589e4..40af5ab194af93ce6a5e0df33097caa0e5f21e73 100644
+--- a/accessible/mac/MOXTextMarkerDelegate.mm
++++ b/accessible/mac/MOXTextMarkerDelegate.mm
+@@ -141,7 +141,7 @@ mozAccessible* GetEditableNativeFromGeckoAccessible(Accessible* aAcc) {
+   if (!caretEditable && stateChangeType == AXTextStateChangeTypeSelectionMove) {
+     // If we are not in an editable, VO expects AXTextStateSync to be present
+     // and true.
+-    info[@"AXTextStateSync"] = @YES;
++    [info setObject:@YES forKey:@"AXTextStateSync"];
+   }
+ 
+   if (!prevCaretMarker.IsValid() || caretMarker == prevCaretMarker) {
+@@ -155,12 +155,12 @@ mozAccessible* GetEditableNativeFromGeckoAccessible(Accessible* aAcc) {
+   if (prevCaretEditable != caretEditable) {
+     // If the caret goes in or out of an editable, consider the
+     // move direction "discontiguous".
+-    info[@"AXTextSelectionDirection"] =
+-        @(AXTextSelectionDirectionDiscontiguous);
++    [info setObject:@(AXTextSelectionDirectionDiscontiguous) forKey:@"AXTextSelectionDirection"];
++
+     if ([[caretEditable moxFocused] boolValue]) {
+       // If the caret is in a new focused editable, VO expects this attribute to
+       // be present and to be true.
+-      info[@"AXTextSelectionChangedFocus"] = @YES;
++      [info setObject:@YES forKey:@"AXTextSelectionChangedFocus"];
+     }
+ 
+     return info;
+@@ -270,9 +270,9 @@ mozAccessible* GetEditableNativeFromGeckoAccessible(Accessible* aAcc) {
+   }
+ 
+   GeckoTextMarker p1 = GeckoTextMarker::MarkerFromAXTextMarker(
+-      mGeckoDocAccessible, (__bridge AXTextMarkerRef)textMarkers[0]);
++      mGeckoDocAccessible, (__bridge AXTextMarkerRef)[textMarkers objectAtIndex:0]);
+   GeckoTextMarker p2 = GeckoTextMarker::MarkerFromAXTextMarker(
+-      mGeckoDocAccessible, (__bridge AXTextMarkerRef)textMarkers[1]);
++      mGeckoDocAccessible, (__bridge AXTextMarkerRef)[textMarkers objectAtIndex:1]);
+ 
+   if (!p1.IsValid() || !p2.IsValid()) {
+     // If either marker is invalid, return nil.
+diff --git a/accessible/mac/mozAccessible.mm b/accessible/mac/mozAccessible.mm
+index cf6092ba30d0d3b874038313f32b5cf44bf8a13b..cbcec0adcd8cada0cf6987f102edcb18030c7520 100644
+--- a/accessible/mac/mozAccessible.mm
++++ b/accessible/mac/mozAccessible.mm
+@@ -1232,7 +1232,7 @@ static bool ProvidesTitle(const Accessible* aAccessible, nsString& aName) {
+           static_cast<MOXTextMarkerDelegate*>([self moxTextMarkerDelegate]);
+       NSMutableDictionary* userInfo =
+           [[[delegate selectionChangeInfo] mutableCopy] autorelease];
+-      userInfo[@"AXTextChangeElement"] = self;
++      [userInfo setObject:self forKey:@"AXTextChangeElement"];
+ 
+       mozAccessible* webArea = [self topWebArea];
+       [webArea
+diff --git a/accessible/xpcom/xpcAccessibleMacInterface.mm b/accessible/xpcom/xpcAccessibleMacInterface.mm
+index 8639020e6fc1320c1970dd56c97c4d39928920ff..1317d67acef3193310d46323ee0958263e835d2f 100644
+--- a/accessible/xpcom/xpcAccessibleMacInterface.mm
++++ b/accessible/xpcom/xpcAccessibleMacInterface.mm
+@@ -340,7 +340,7 @@ nsresult xpcAccessibleMacInterface::NSObjectToJsValue(
+       return NS_ERROR_FAILURE;
+     }
+     for (size_t i = 0; i < [objArr count]; ++i) {
+-      nsresult rv = NSObjectToJsValue(objArr[i], aCx, v[i]);
++      nsresult rv = NSObjectToJsValue([objArr objectAtIndex:i], aCx, v[i]);
+       NS_ENSURE_SUCCESS(rv, rv);
+     }
+ 
+@@ -378,7 +378,7 @@ nsresult xpcAccessibleMacInterface::NSObjectToJsValue(
+ 
+                           NSMutableDictionary* attrRun =
+                               [attributes mutableCopy];
+-                          attrRun[@"string"] = str;
++                          [attrRun setObject:str forKey:@"string"];
+ 
+                           [attrRunArray addObject:attrRun];
+                         }];
+@@ -610,7 +610,7 @@ id xpcAccessibleMacInterface::JsValueToSpecifiedNSObject(
+       JS_GetPropertyById(aCx, object, ids[i], &currentValue);
+       id unwrappedValue = JsValueToNSObject(currentValue, aCx, &rv);
+       NS_ENSURE_SUCCESS(rv, nil);
+-      dict[unwrappedKey] = unwrappedValue;
++      [dict setObject:unwrappedValue forKey:unwrappedKey];
+     }
+ 
+     *aResult = NS_OK;
+diff --git a/dom/media/platforms/apple/AppleDecoderModule.cpp b/dom/media/platforms/apple/AppleDecoderModule.cpp
+index 8e6577d705b7bb99d5111bdadf6116b49e8ee98b..d0a90bb6862cd6368142d029e3faed4156dc7de5 100644
+--- a/dom/media/platforms/apple/AppleDecoderModule.cpp
++++ b/dom/media/platforms/apple/AppleDecoderModule.cpp
+@@ -10,6 +10,8 @@
+ #include "AppleATDecoder.h"
+ #include "AppleVTDecoder.h"
+ #include "H265.h"
++#include "AppleVDADecoder.h"
++#include "AppleVDALinker.h"
+ #include "AppleCMLinker.h"
+ #include "AppleCVLinker.h"
+ #include "AppleVTLinker.h"
+@@ -39,6 +41,7 @@ using media::MediaCodec;
+ bool AppleDecoderModule::sIsCoreMediaAvailable = false;
+ bool AppleDecoderModule::sIsCoreVideoAvailable = false;
+ bool AppleDecoderModule::sIsVTAvailable = false;
++bool AppleDecoderModule::sIsVDAAvailable = false;
+ 
+ static inline CMVideoCodecType GetCMVideoCodecType(const MediaCodec& aCodec) {
+   switch (aCodec) {
+@@ -63,6 +66,7 @@ void AppleDecoderModule::Init() {
+   //10.7.3 - > 10.7 need these (thanks jya)
+   sIsCoreMediaAvailable = AppleCMLinker::Link();
+   sIsCoreVideoAvailable = AppleCVLinker::Link();
++  sIsVDAAvailable = AppleVDALinker::Link();
+   sIsVTAvailable = AppleVTLinker::Link();
+ 
+   // Initialize all values to false first.
+@@ -109,6 +113,12 @@ already_AddRefed<MediaDataDecoder> AppleDecoderModule::CreateVideoDecoder(
+                                    aParams.mKnowsCompositor,
+                                    aParams.mTrackingId);
+     }
++  } else if (sIsVDAAvailable &&
++             MP4Decoder::IsH264(aParams.VideoConfig().mMimeType)) {
++    decoder = new AppleVDADecoder(aParams.VideoConfig(),
++                                  aParams.mImageContainer, aParams.mOptions,
++                                  aParams.mKnowsCompositor,
++                                  aParams.mTrackingId);
+   }
+   return decoder.forget();
+ }
+diff --git a/dom/media/platforms/apple/AppleDecoderModule.h b/dom/media/platforms/apple/AppleDecoderModule.h
+index cfe7e78024063dbc50ad0946937be64e0b907697..42c95d00a1e2d23eaacbe38cfeab64dd89c45a05 100644
+--- a/dom/media/platforms/apple/AppleDecoderModule.h
++++ b/dom/media/platforms/apple/AppleDecoderModule.h
+@@ -39,6 +39,7 @@ class AppleDecoderModule : public PlatformDecoderModule {
+ 
+   static bool sIsCoreMediaAvailable;
+   static bool sIsCoreVideoAvailable;
++  static bool sIsVDAAvailable;
+   static bool sIsVTAvailable;
+ 
+   static constexpr int kCMVideoCodecType_H264{'avc1'};
+diff --git a/dom/media/platforms/apple/AppleVDADecoder.cpp b/dom/media/platforms/apple/AppleVDADecoder.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..09581ec141533c8f175b750d1738a8526465f744
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleVDADecoder.cpp
+@@ -0,0 +1,669 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "AppleVDADecoder.h"
++
++#include "AOMDecoder.h"
++#include "AppleDecoderModule.h"
++#include "AppleVDALinker.h"
++#include "AppleUtils.h"
++#include "CallbackThreadRegistry.h"
++#include "MediaData.h"
++#include "MediaInfo.h"
++#include "MP4Decoder.h"
++#include "PlatformDecoderModule.h"
++#include "VideoUtils.h"
++#include "gfxMacUtils.h"
++#include "gfxPlatform.h"
++#include "mozilla/ArrayUtils.h"
++#include "mozilla/Logging.h"
++#include "mozilla/SyncRunnable.h"
++#include "nsThreadUtils.h"
++
++#include <algorithm>
++
++#ifndef MOZ_WIDGET_UIKIT
++#include "MacIOSurfaceImage.h"
++#endif
++
++#define LOG(...) MOZ_LOG(sPDMLog, mozilla::LogLevel::Debug, (__VA_ARGS__))
++#define LOGEX(_this, ...) \
++  DDMOZ_LOGEX(_this, sPDMLog, mozilla::LogLevel::Debug, __VA_ARGS__)
++
++//#define LOG_MEDIA_SHA1
++
++namespace mozilla {
++
++AppleVDADecoder::AppleVDADecoder(const VideoInfo& aConfig,
++                               layers::ImageContainer* aImageContainer,
++                               const CreateDecoderParams::OptionSet& aOptions,
++                               layers::KnowsCompositor* aKnowsCompositor,
++                               Maybe<TrackingId> aTrackingId)
++    : mExtraData(aConfig.mExtraData),
++      mPictureWidth(aConfig.mImage.width),
++      mPictureHeight(aConfig.mImage.height),
++      mDisplayWidth(aConfig.mDisplay.width),
++      mDisplayHeight(aConfig.mDisplay.height),
++      mColorSpace(aConfig.mColorSpace
++                      ? *aConfig.mColorSpace
++                      : DefaultColorSpace({mPictureWidth, mPictureHeight})),
++      mColorPrimaries(aConfig.mColorPrimaries ? *aConfig.mColorPrimaries
++                                              : gfx::ColorSpace2::BT709),
++      mTransferFunction(aConfig.mTransferFunction
++                            ? *aConfig.mTransferFunction
++                            : gfx::TransferFunction::BT709),
++      mColorRange(aConfig.mColorRange),
++      mColorDepth(aConfig.mColorDepth),
++      mStreamType(MP4Decoder::IsH264(aConfig.mMimeType)  ? StreamType::H264
++                                                         : StreamType::Unknown),
++      mTaskQueue(TaskQueue::Create(
++          GetMediaThreadPool(MediaThreadType::PLATFORM_DECODER),
++          "AppleVDADecoder")),
++      mMaxRefFrames(
++          mStreamType != StreamType::H264 ||
++                  aOptions.contains(CreateDecoderParams::Option::LowLatency)
++              ? 0
++              : H264::ComputeMaxRefFrames(aConfig.mExtraData)),
++      mImageContainer(aImageContainer),
++      mKnowsCompositor(aKnowsCompositor)
++#ifdef MOZ_WIDGET_UIKIT
++      ,
++      mUseSoftwareImages(true)
++#else
++      ,
++      mUseSoftwareImages(aKnowsCompositor &&
++                         aKnowsCompositor->GetWebRenderCompositorType() ==
++                             layers::WebRenderCompositor::SOFTWARE)
++#endif
++      ,
++      mTrackingId(aTrackingId),
++      mIsFlushing(false),
++      mCallbackThreadId(),
++      mMonitor("AppleVDADecoder"),
++      mPromise(&mMonitor),  // To ensure our PromiseHolder is only ever accessed
++                            // with the monitor held.
++      mFormat(nullptr),
++      mSession(nullptr),
++      mIsHardwareAccelerated(false) {
++      MOZ_COUNT_CTOR(AppleVDADecoder);
++      MOZ_ASSERT(mStreamType != StreamType::Unknown);
++      // TODO: Verify aConfig.mime_type.
++      LOG("Creating AppleVDADecoder for %dx%d %s video", mDisplayWidth,
++      mDisplayHeight, EnumValueToString(mStreamType));
++}
++
++AppleVDADecoder::~AppleVDADecoder()
++{
++  MOZ_COUNT_DTOR(AppleVDADecoder);
++}
++
++RefPtr<MediaDataDecoder::InitPromise>
++AppleVDADecoder::Init()
++{
++  MediaResult rv = InitializeSession();
++
++  if (NS_SUCCEEDED(rv)) {
++    return InitPromise::CreateAndResolve(TrackType::kVideoTrack, __func__);
++  }
++  return InitPromise::CreateAndReject(rv, __func__);
++}
++
++RefPtr<MediaDataDecoder::FlushPromise> AppleVDADecoder::Flush() {
++  mIsFlushing = true;
++  return InvokeAsync(mTaskQueue, this, __func__, &AppleVDADecoder::ProcessFlush);
++}
++
++RefPtr<MediaDataDecoder::DecodePromise> AppleVDADecoder::Drain() {
++  return InvokeAsync(mTaskQueue, this, __func__, &AppleVDADecoder::ProcessDrain);
++}
++
++RefPtr<ShutdownPromise>
++AppleVDADecoder::Shutdown()
++{
++  RefPtr<AppleVDADecoder> self = this;
++  return InvokeAsync(mTaskQueue, __func__, [self]() {
++    self->ProcessShutdown();
++    return self->mTaskQueue->BeginShutdown();
++  });
++}
++
++void
++AppleVDADecoder::ProcessShutdown()
++{
++  if (mDecoder) {
++    LOG("%s: cleaning up decoder %p", __func__, mDecoder);
++    VDADecoderDestroy(mDecoder);
++    mDecoder = nullptr;
++  }
++}
++
++RefPtr<MediaDataDecoder::FlushPromise> AppleVDADecoder::ProcessFlush() {
++  AssertOnTaskQueue();
++  OSStatus rv = VDADecoderFlush(mDecoder, 0 /*dont emit*/);
++  if (rv != noErr) {
++    LOG("AppleVDADecoder::Flush failed waiting for platform decoder "
++        "with error:%d.", rv);
++  }
++  MonitorAutoLock mon(mMonitor);
++  mPromise.RejectIfExists(NS_ERROR_DOM_MEDIA_CANCELED, __func__);
++  while (!mReorderQueue.IsEmpty()) {
++    mReorderQueue.Pop();
++  }
++  mIsFlushing = false;
++  return FlushPromise::CreateAndResolve(true, __func__);
++}
++
++RefPtr<MediaDataDecoder::DecodePromise> AppleVDADecoder::ProcessDrain() {
++  AssertOnTaskQueue();
++  MonitorAutoLock mon(mMonitor);
++  OSStatus rv = VDADecoderFlush(mDecoder, kVDADecoderFlush_EmitFrames);
++  if (rv != noErr) {
++    LOG("AppleVDADecoder::Drain failed waiting for platform decoder "
++        "with error:%d.", rv);
++  }
++
++  DecodedData samples;
++  while (!mReorderQueue.IsEmpty()) {
++    samples.AppendElement(mReorderQueue.Pop());
++  }
++  return DecodePromise::CreateAndResolve(std::move(samples), __func__);
++}
++
++void AppleVDADecoder::SetSeekThreshold(const media::TimeUnit& aTime) {
++  if (aTime.IsValid()) {
++    mSeekTargetThreshold = Some(aTime);
++  } else {
++    mSeekTargetThreshold.reset();
++  }
++}
++
++//
++// Implementation details.
++//
++
++// Callback passed to the VideoToolbox decoder for returning data.
++// This needs to be static because the API takes a C-style pair of
++// function and userdata pointers. This validates parameters and
++// forwards the decoded image back to an object method.
++static void
++PlatformCallback(void* decompressionOutputRefCon,
++                 CFDictionaryRef frameInfo,
++                 OSStatus status,
++                 VDADecodeInfoFlags infoFlags,
++                 CVImageBufferRef image)
++{
++  LOG("AppleVDADecoder[%s] status %d flags %d retainCount %ld",
++      __func__, status, infoFlags, CFGetRetainCount(frameInfo));
++
++  // Validate our arguments.
++  // According to Apple's TN2267
++  // The output callback is still called for all flushed frames,
++  // but no image buffers will be returned.
++  // FIXME: Distinguish between errors and empty flushed frames.
++  if (status != noErr || !image) {
++    NS_WARNING("AppleVDADecoder decoder returned no data");
++    image = nullptr;
++  } else if (infoFlags & kVDADecodeInfo_FrameDropped) {
++    NS_WARNING("  ...frame dropped...");
++    image = nullptr;
++  } else {
++    MOZ_ASSERT(image || CFGetTypeID(image) == CVPixelBufferGetTypeID(),
++               "AppleVDADecoder returned an unexpected image type");
++  }
++
++  AppleVDADecoder* decoder =
++    static_cast<AppleVDADecoder*>(decompressionOutputRefCon);
++
++  AutoCFTypeRef<CFNumberRef> ptsref(
++    (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_PTS")));
++  AutoCFTypeRef<CFNumberRef> dtsref(
++    (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_DTS")));
++  AutoCFTypeRef<CFNumberRef> durref(
++    (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_DURATION")));
++  AutoCFTypeRef<CFNumberRef> boref(
++    (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_OFFSET")));
++  AutoCFTypeRef<CFNumberRef> kfref(
++    (CFNumberRef)CFDictionaryGetValue(frameInfo, CFSTR("FRAME_KEYFRAME")));
++
++  int64_t dts;
++  int64_t pts;
++  int64_t duration;
++  int64_t byte_offset;
++  char is_sync_point;
++
++  CFNumberGetValue(ptsref, kCFNumberSInt64Type, &pts);
++  CFNumberGetValue(dtsref, kCFNumberSInt64Type, &dts);
++  CFNumberGetValue(durref, kCFNumberSInt64Type, &duration);
++  CFNumberGetValue(boref, kCFNumberSInt64Type, &byte_offset);
++  CFNumberGetValue(kfref, kCFNumberSInt8Type, &is_sync_point);
++
++  AppleVDADecoder::AppleFrameRef frameRef(
++      media::TimeUnit::FromMicroseconds(dts),
++      media::TimeUnit::FromMicroseconds(pts),
++      media::TimeUnit::FromMicroseconds(duration),
++      byte_offset,
++      is_sync_point == 1);
++
++  decoder->OutputFrame(image, frameRef);
++}
++
++void AppleVDADecoder::MaybeResolveBufferedFrames() {
++  mMonitor.AssertCurrentThreadOwns();
++
++  if (mPromise.IsEmpty()) {
++    return;
++  }
++
++  DecodedData results;
++  while (mReorderQueue.Length() > mMaxRefFrames) {
++    results.AppendElement(mReorderQueue.Pop());
++  }
++  mPromise.Resolve(std::move(results), __func__);
++}
++
++void AppleVDADecoder::MaybeRegisterCallbackThread() {
++  ProfilerThreadId id = profiler_current_thread_id();
++  if (MOZ_LIKELY(id == mCallbackThreadId)) {
++    return;
++  }
++  mCallbackThreadId = id;
++  CallbackThreadRegistry::Get()->Register(mCallbackThreadId,
++                                          "AppleVDADecoderCallback");
++}
++
++nsCString AppleVDADecoder::GetCodecName() const {
++  return nsCString(EnumValueToString(mStreamType));
++}
++
++// Copy and return a decoded frame.
++void
++AppleVDADecoder::OutputFrame(CVPixelBufferRef aImage,
++                             AppleVDADecoder::AppleFrameRef aFrameRef)
++{
++  MaybeRegisterCallbackThread();
++
++  if (mIsFlushing) {
++    // We are in the process of flushing or shutting down; ignore frame.
++    return;
++  }
++
++  LOG("mp4 output frame %lld dts %lld pts %lld duration %lld us%s",
++      aFrameRef.byte_offset, aFrameRef.decode_timestamp.ToMicroseconds(),
++      aFrameRef.composition_timestamp.ToMicroseconds(),
++      aFrameRef.duration.ToMicroseconds(),
++      aFrameRef.is_sync_point ? " keyframe" : "");
++
++  if (!aImage) {
++    // Image was dropped by decoder or none return yet.
++    // We need more input to continue.
++    MonitorAutoLock mon(mMonitor);
++    MaybeResolveBufferedFrames();
++    return;
++  }
++
++  bool useNullSample = false;
++  if (mSeekTargetThreshold.isSome()) {
++    if ((aFrameRef.composition_timestamp + aFrameRef.duration) <
++        mSeekTargetThreshold.ref()) {
++      useNullSample = true;
++    } else {
++      mSeekTargetThreshold.reset();
++    }
++  }
++
++  // Where our resulting image will end up.
++  RefPtr<MediaData> data;
++  // Bounds.
++  VideoInfo info;
++  info.mDisplay = gfx::IntSize(mDisplayWidth, mDisplayHeight);
++  info.mTransferFunction = Some(mTransferFunction);
++
++  if (useNullSample) {
++    data = new NullData(aFrameRef.byte_offset, aFrameRef.composition_timestamp,
++                      aFrameRef.duration);
++  } else if (mUseSoftwareImages) {
++    size_t width = CVPixelBufferGetWidth(aImage);
++    size_t height = CVPixelBufferGetHeight(aImage);
++    DebugOnly<size_t> planes = CVPixelBufferGetPlaneCount(aImage);
++    MOZ_ASSERT(planes == 2, "Likely not NV12 format and it must be.");
++
++    VideoData::YCbCrBuffer buffer;
++
++    // Lock the returned image data.
++    CVReturn rv =
++        CVPixelBufferLockBaseAddress(aImage, kCVPixelBufferLock_ReadOnly);
++    if (rv != kCVReturnSuccess) {
++      NS_ERROR("error locking pixel data");
++      MonitorAutoLock mon(mMonitor);
++      mPromise.Reject(
++          MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
++                      RESULT_DETAIL("CVPixelBufferLockBaseAddress:%x", rv)),
++          __func__);
++      return;
++    }
++    // Y plane.
++    buffer.mPlanes[0].mData =
++        static_cast<uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(aImage, 0));
++    buffer.mPlanes[0].mStride = CVPixelBufferGetBytesPerRowOfPlane(aImage, 0);
++    buffer.mPlanes[0].mWidth = width;
++    buffer.mPlanes[0].mHeight = height;
++    buffer.mPlanes[0].mSkip = 0;
++    // Cb plane.
++    buffer.mPlanes[1].mData =
++        static_cast<uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(aImage, 1));
++    buffer.mPlanes[1].mStride = CVPixelBufferGetBytesPerRowOfPlane(aImage, 1);
++    buffer.mPlanes[1].mWidth = (width + 1) / 2;
++    buffer.mPlanes[1].mHeight = (height + 1) / 2;
++    buffer.mPlanes[1].mSkip = 1;
++    // Cr plane.
++    buffer.mPlanes[2].mData =
++        static_cast<uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(aImage, 1)) +
++        1;
++    buffer.mPlanes[2].mStride = CVPixelBufferGetBytesPerRowOfPlane(aImage, 1);
++    buffer.mPlanes[2].mWidth = (width + 1) / 2;
++    buffer.mPlanes[2].mHeight = (height + 1) / 2;
++    buffer.mPlanes[2].mSkip = 1;
++
++    buffer.mChromaSubsampling = gfx::ChromaSubsampling::HALF_WIDTH_AND_HEIGHT;
++    buffer.mYUVColorSpace = mColorSpace;
++    buffer.mColorPrimaries = mColorPrimaries;
++    buffer.mColorRange = mColorRange;
++
++    gfx::IntRect visible = gfx::IntRect(0, 0, mPictureWidth, mPictureHeight);
++
++    // Copy the image data into our own format.
++    Result<already_AddRefed<VideoData>, MediaResult> result =
++        VideoData::CreateAndCopyData(
++            info, mImageContainer, aFrameRef.byte_offset,
++            aFrameRef.composition_timestamp, aFrameRef.duration, buffer,
++            aFrameRef.is_sync_point, aFrameRef.decode_timestamp, visible,
++            mKnowsCompositor);
++    // TODO: Reject mPromise below with result's error return.
++    data = result.unwrapOr(nullptr);
++    // Unlock the returned image data.
++    CVPixelBufferUnlockBaseAddress(aImage, kCVPixelBufferLock_ReadOnly);
++
++  } else {
++#ifndef MOZ_WIDGET_UIKIT
++    CFTypeRefPtr<IOSurfaceRef> surface =
++        CFTypeRefPtr<IOSurfaceRef>::WrapUnderGetRule(
++            CVPixelBufferGetIOSurface(aImage));
++    MOZ_ASSERT(surface, "Decoder didn't return an IOSurface backed buffer");
++
++    RefPtr<MacIOSurface> macSurface =
++        new MacIOSurface(std::move(surface), mColorSpace, mTransferFunction,
++                         MacIOSurface::AllowAlpha::Yes);
++    macSurface->SetYUVColorSpace(mColorSpace);
++    macSurface->mColorPrimaries = mColorPrimaries;
++
++    RefPtr<layers::Image> image = new layers::MacIOSurfaceImage(macSurface);
++
++    data = VideoData::CreateFromImage(
++        info.mDisplay, aFrameRef.byte_offset, aFrameRef.composition_timestamp,
++        aFrameRef.duration, image.forget(), aFrameRef.is_sync_point,
++        aFrameRef.decode_timestamp);
++
++#else
++    MOZ_ASSERT_UNREACHABLE("No MacIOSurface on iOS");
++#endif
++  }
++
++  if (!data) {
++    NS_ERROR("Couldn't create VideoData for frame");
++    MonitorAutoLock mon(mMonitor);
++    mPromise.Reject(MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__), __func__);
++    return;
++  }
++
++  // Frames come out in DTS order but we need to output them
++  // in composition order.
++  MonitorAutoLock mon(mMonitor);
++  mReorderQueue.Push(std::move(data));
++  MaybeResolveBufferedFrames();
++
++  LOG("%llu decoded frames queued",
++      static_cast<unsigned long long>(mReorderQueue.Length()));
++
++}
++
++
++void AppleVDADecoder::OnDecodeError(OSStatus aError) {
++  MonitorAutoLock mon(mMonitor);
++  mPromise.RejectIfExists(
++      MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
++                  RESULT_DETAIL("OnDecodeError:%x", aError)),
++      __func__);
++}
++
++RefPtr<MediaDataDecoder::DecodePromise> AppleVDADecoder::Decode(
++    MediaRawData* aSample) {
++  LOG("mp4 input sample %p pts %lld duration %lld us%s %zu bytes", aSample,
++      aSample->mTime.ToMicroseconds(), aSample->mDuration.ToMicroseconds(),
++      aSample->mKeyframe ? " keyframe" : "", aSample->Size());
++
++  RefPtr<AppleVDADecoder> self = this;
++  RefPtr<MediaRawData> sample = aSample;
++  return InvokeAsync(mTaskQueue, __func__, [self, this, sample] {
++    RefPtr<DecodePromise> p;
++    {
++      MonitorAutoLock mon(mMonitor);
++      p = mPromise.Ensure(__func__);
++    }
++    ProcessDecode(sample);
++    return p;
++  });
++}
++
++void
++AppleVDADecoder::ProcessDecode(MediaRawData* aSample)
++{
++
++  AutoCFTypeRef<CFDataRef> block(
++    CFDataCreate(kCFAllocatorDefault, aSample->Data(), aSample->Size()));
++  if (!block) {
++    NS_ERROR("Couldn't create CFData");
++    return;
++  }
++
++  AutoCFTypeRef<CFNumberRef> pts(
++    CFNumberCreate(kCFAllocatorDefault,
++                   kCFNumberSInt64Type,
++                   &aSample->mTime));
++  AutoCFTypeRef<CFNumberRef> dts(
++    CFNumberCreate(kCFAllocatorDefault,
++                   kCFNumberSInt64Type,
++                   &aSample->mTimecode));
++  AutoCFTypeRef<CFNumberRef> duration(
++    CFNumberCreate(kCFAllocatorDefault,
++                   kCFNumberSInt64Type,
++                   &aSample->mDuration));
++  AutoCFTypeRef<CFNumberRef> byte_offset(
++    CFNumberCreate(kCFAllocatorDefault,
++                   kCFNumberSInt64Type,
++                   &aSample->mOffset));
++  char keyframe = aSample->mKeyframe ? 1 : 0;
++  AutoCFTypeRef<CFNumberRef> cfkeyframe(
++    CFNumberCreate(kCFAllocatorDefault,
++                   kCFNumberSInt8Type,
++                   &keyframe));
++
++  const void* keys[] = { CFSTR("FRAME_PTS"),
++                         CFSTR("FRAME_DTS"),
++                         CFSTR("FRAME_DURATION"),
++                         CFSTR("FRAME_OFFSET"),
++                         CFSTR("FRAME_KEYFRAME") };
++  const void* values[] = { pts,
++                           dts,
++                           duration,
++                           byte_offset,
++                           cfkeyframe };
++  static_assert(std::size(keys) == std::size(values),
++                "Non matching keys/values array size");
++
++  AutoCFTypeRef<CFDictionaryRef> frameInfo(
++    CFDictionaryCreate(kCFAllocatorDefault,
++                       keys,
++                       values,
++                       std::size(keys),
++                       &kCFTypeDictionaryKeyCallBacks,
++                       &kCFTypeDictionaryValueCallBacks));
++
++  OSStatus rv = VDADecoderDecode(mDecoder,
++                                 0,
++                                 block,
++                                 frameInfo);
++
++  if (rv != noErr) {
++    NS_WARNING("AppleVDADecoder: Couldn't pass frame to decoder");
++    return;
++  }
++
++  return;
++}
++
++MediaResult
++AppleVDADecoder::InitializeSession()
++{
++  OSStatus rv;
++
++  AutoCFTypeRef<CFDictionaryRef> decoderConfig(
++    CreateDecoderSpecification());
++
++  AutoCFTypeRef<CFDictionaryRef> outputConfiguration(
++    CreateOutputConfiguration());
++
++  rv =
++    VDADecoderCreate(decoderConfig,
++                     outputConfiguration,
++                     (VDADecoderOutputCallback*)PlatformCallback,
++                     this,
++                     &mDecoder);
++
++  mIsHardwareAccelerated = rv == 0 ? 1 : 0; //kVDADecoderNoErr = 0
++  if (rv != noErr) {
++    LOG("AppleVDADecoder: Couldn't create hardware VDA decoder, error %d", rv);
++      return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       RESULT_DETAIL("Couldn't create format description!"));
++  }
++
++  LOG("AppleVDADecoder: %s hardware accelerated decoding",
++      mIsHardwareAccelerated ? "using" : "not using");
++
++  return NS_OK;
++}
++
++CFDictionaryRef
++AppleVDADecoder::CreateDecoderSpecification()
++{
++  const uint8_t* extradata = mExtraData->Elements();
++  int extrasize = mExtraData->Length();
++
++  OSType format = 'avc1';
++  AutoCFTypeRef<CFNumberRef> avc_width(
++    CFNumberCreate(kCFAllocatorDefault,
++                   kCFNumberSInt32Type,
++                   &mPictureWidth));
++  AutoCFTypeRef<CFNumberRef> avc_height(
++    CFNumberCreate(kCFAllocatorDefault,
++                   kCFNumberSInt32Type,
++                   &mPictureHeight));
++  AutoCFTypeRef<CFNumberRef> avc_format(
++    CFNumberCreate(kCFAllocatorDefault,
++                   kCFNumberSInt32Type,
++                   &format));
++  AutoCFTypeRef<CFDataRef> avc_data(
++    CFDataCreate(kCFAllocatorDefault,
++                 extradata,
++                 extrasize));
++
++  const void* decoderKeys[] = { AppleVDALinker::skPropWidth,
++                                AppleVDALinker::skPropHeight,
++                                AppleVDALinker::skPropSourceFormat,
++                                AppleVDALinker::skPropAVCCData };
++  const void* decoderValue[] = { avc_width,
++                                 avc_height,
++                                 avc_format,
++                                 avc_data };
++  static_assert(std::size(decoderKeys) == std::size(decoderValue),
++                "Non matching keys/values array size");
++
++  return CFDictionaryCreate(kCFAllocatorDefault,
++                            decoderKeys,
++                            decoderValue,
++                            std::size(decoderKeys),
++                            &kCFTypeDictionaryKeyCallBacks,
++                            &kCFTypeDictionaryValueCallBacks);
++}
++
++CFDictionaryRef
++AppleVDADecoder::CreateOutputConfiguration()
++{
++  if (mUseSoftwareImages) {
++    // Output format type:
++    SInt32 PixelFormatTypeValue =
++      kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
++    AutoCFTypeRef<CFNumberRef> PixelFormatTypeNumber(
++      CFNumberCreate(kCFAllocatorDefault,
++                     kCFNumberSInt32Type,
++                     &PixelFormatTypeValue));
++    const void* outputKeys[] = { kCVPixelBufferPixelFormatTypeKey };
++    const void* outputValues[] = { PixelFormatTypeNumber };
++    static_assert(std::size(outputKeys) == std::size(outputValues),
++                  "Non matching keys/values array size");
++
++    return CFDictionaryCreate(kCFAllocatorDefault,
++                              outputKeys,
++                              outputValues,
++                              std::size(outputKeys),
++                              &kCFTypeDictionaryKeyCallBacks,
++                              &kCFTypeDictionaryValueCallBacks);
++  }
++
++#ifndef MOZ_WIDGET_UIKIT
++  // Output format type:
++  OSType PixelFormatTypeValue = kCVPixelFormatType_422YpCbCr8;
++  AutoCFTypeRef<CFNumberRef> PixelFormatTypeNumber(
++    CFNumberCreate(kCFAllocatorDefault,
++                   kCFNumberSInt32Type,
++                   &PixelFormatTypeValue));
++  // Construct IOSurface Properties
++  const void* IOSurfaceKeys[] = {kIOSurfaceIsGlobal};
++  const void* IOSurfaceValues[] = {kCFBooleanTrue};
++
++  static_assert(std::size(IOSurfaceKeys) == std::size(IOSurfaceValues),
++                "Non matching keys/values array size");
++
++  // Contruct output configuration.
++  AutoCFTypeRef<CFDictionaryRef> IOSurfaceProperties(
++    CFDictionaryCreate(kCFAllocatorDefault,
++                       IOSurfaceKeys,
++                       IOSurfaceValues,
++                       std::size(IOSurfaceKeys),
++                       &kCFTypeDictionaryKeyCallBacks,
++                       &kCFTypeDictionaryValueCallBacks));
++
++  const void* outputKeys[] = { kCVPixelBufferIOSurfacePropertiesKey,
++                               kCVPixelBufferPixelFormatTypeKey,
++                               kCVPixelBufferOpenGLCompatibilityKey };
++  const void* outputValues[] = { IOSurfaceProperties,
++                                 PixelFormatTypeNumber,
++                                 kCFBooleanTrue };
++  static_assert(std::size(outputKeys) == std::size(outputValues),
++                "Non matching keys/values array size");
++
++  return CFDictionaryCreate(kCFAllocatorDefault,
++                            outputKeys,
++                            outputValues,
++                            std::size(outputKeys),
++                            &kCFTypeDictionaryKeyCallBacks,
++                            &kCFTypeDictionaryValueCallBacks);
++#else
++  MOZ_ASSERT_UNREACHABLE("No MacIOSurface on iOS");
++#endif
++}
++} // namespace mozilla
++#undef LOG
++#undef LOGEX
+diff --git a/dom/media/platforms/apple/AppleVDADecoder.h b/dom/media/platforms/apple/AppleVDADecoder.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec0b9c386bb22f763c63a994e04b653839e0aa20
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleVDADecoder.h
+@@ -0,0 +1,181 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef mozilla_AppleVDADecoder_h
++#define mozilla_AppleVDADecoder_h
++
++#include <CoreFoundation/CFDictionary.h>  // For CFDictionaryRef
++#include <CoreMedia/CoreMedia.h>          // For CMVideoFormatDescriptionRef
++#include <VideoToolbox/VideoToolbox.h>    // For VTDecompressionSessionRef
++
++#include "AppleDecoderModule.h"
++#include "AppleVTDecoder.h"
++#include "PerformanceRecorder.h"
++#include "PlatformDecoderModule.h"
++#include "ReorderQueue.h"
++#include "TimeUnits.h"
++#include "mozilla/Atomics.h"
++#include "mozilla/DefineEnum.h"
++#include "mozilla/ProfilerUtils.h"
++#include "mozilla/gfx/Types.h"
++
++#include "VideoDecodeAcceleration/VDADecoder.h"
++
++namespace mozilla {
++
++DDLoggedTypeDeclNameAndBase(AppleVDADecoder, MediaDataDecoder);
++
++typedef uint32_t VDADecodeFrameFlags;
++typedef uint32_t VDADecodeInfoFlags;
++enum {
++  kVDADecodeInfo_Asynchronous = 1UL << 0,
++  kVDADecodeInfo_FrameDropped = 1UL << 1
++};
++
++enum {
++  kVDADecoderFlush_EmitFrames = 1 << 0
++};
++
++class AppleVDADecoder final : public MediaDataDecoder,
++                        public DecoderDoctorLifeLogger<AppleVDADecoder>{
++public:
++  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(AppleVDADecoder, final);
++  AppleVDADecoder(const VideoInfo& aConfig,
++      layers::ImageContainer* aImageContainer,
++      const CreateDecoderParams::OptionSet& aOptions,
++      layers::KnowsCompositor* aKnowsCompositor,
++      Maybe<TrackingId> aTrackingId);
++
++  class AppleFrameRef {
++  public:
++    media::TimeUnit decode_timestamp;
++    media::TimeUnit composition_timestamp;
++    media::TimeUnit duration;
++    int64_t byte_offset;
++    bool is_sync_point;
++
++
++    explicit AppleFrameRef(const MediaRawData& aSample)
++        : decode_timestamp(aSample.mTimecode),
++          composition_timestamp(aSample.mTime),
++          duration(aSample.mDuration),
++          byte_offset(aSample.mOffset),
++          is_sync_point(aSample.mKeyframe) {}
++
++    AppleFrameRef(const media::TimeUnit& aDts,
++                  const media::TimeUnit& aPts,
++                  const media::TimeUnit& aDuration,
++                  int64_t aByte_offset,
++                  bool aIs_sync_point)
++      : decode_timestamp(aDts)
++      , composition_timestamp(aPts)
++      , duration(aDuration)
++      , byte_offset(aByte_offset)
++      , is_sync_point(aIs_sync_point)
++    {
++    }
++  };
++
++  // Access from the taskqueue and the decoder's thread.
++  // OutputFrame is thread-safe.
++  void OutputFrame(CVPixelBufferRef aImage,
++                       AppleFrameRef aFrameRef);
++  void OnDecodeError(OSStatus aError);
++
++  RefPtr<InitPromise> Init() override;
++  RefPtr<DecodePromise> Decode(MediaRawData* aSample) override;
++  RefPtr<DecodePromise> Drain() override;
++  RefPtr<FlushPromise> Flush() override;
++  RefPtr<ShutdownPromise> Shutdown() override;
++  bool IsHardwareAccelerated(nsACString& aFailureReason) const override
++  {
++    return true;
++  }
++
++  nsCString GetDescriptionName() const override {
++    return mIsHardwareAccelerated ? "apple hardware VDA decoder"_ns
++                                  : "apple software VDA decoder"_ns;
++  }
++
++  void SetSeekThreshold(const media::TimeUnit& aTime) override;
++
++private:
++  friend class AppleDecoderModule;  // To access InitializeSession.
++  virtual ~AppleVDADecoder();
++
++  // Flush and Drain operation, always run
++  RefPtr<FlushPromise> ProcessFlush();
++  RefPtr<DecodePromise> ProcessDrain();
++  void ProcessShutdown();
++  void ProcessDecode(MediaRawData* aSample);
++  void MaybeResolveBufferedFrames();
++
++  void MaybeRegisterCallbackThread();
++
++  void AssertOnTaskQueue() { MOZ_ASSERT(mTaskQueue->IsCurrentThreadIn()); }
++
++  AppleFrameRef* CreateAppleFrameRef(const MediaRawData* aSample);
++  CFDictionaryRef CreateOutputConfiguration();
++
++  const RefPtr<MediaByteBuffer> mExtraData;
++  const uint32_t mPictureWidth;
++  const uint32_t mPictureHeight;
++  const uint32_t mDisplayWidth;
++  const uint32_t mDisplayHeight;
++  const gfx::YUVColorSpace mColorSpace;
++  const gfx::ColorSpace2 mColorPrimaries;
++  const gfx::TransferFunction mTransferFunction;
++  const gfx::ColorRange mColorRange;
++  const gfx::ColorDepth mColorDepth;
++
++  // Method to set up the decompression session.
++  MediaResult InitializeSession();
++  nsresult WaitForAsynchronousFrames();
++  CFDictionaryRef CreateDecoderSpecification();
++  CFDictionaryRef CreateDecoderExtensions();
++
++  MOZ_DEFINE_ENUM_CLASS_WITH_TOSTRING_AT_CLASS_SCOPE(StreamType,
++                                                     (Unknown, H264, VP9, AV1));
++
++  const StreamType mStreamType;
++  const RefPtr<TaskQueue> mTaskQueue;
++  VDADecoder mDecoder;
++  const uint32_t mMaxRefFrames;
++  const RefPtr<layers::ImageContainer> mImageContainer;
++  // Increased when Input is called, and decreased when ProcessFrame runs.
++  // Reaching 0 indicates that there's no pending Input.
++  const RefPtr<layers::KnowsCompositor> mKnowsCompositor;
++  Atomic<uint32_t> mInputIncoming;
++  Atomic<bool> mIsShutDown;
++  const bool mUseSoftwareImages;
++  const Maybe<TrackingId> mTrackingId;
++
++  // Set on reader/decode thread calling Flush() to indicate that output is
++  // not required and so input samples on mTaskQueue need not be processed.
++  Atomic<bool> mIsFlushing;
++  std::atomic<ProfilerThreadId> mCallbackThreadId;
++  // Protects mReorderQueue and mPromise.
++  Monitor mMonitor MOZ_UNANNOTATED;
++  ReorderQueue mReorderQueue;
++  MozMonitoredPromiseHolder<DecodePromise> mPromise;
++
++  nsCString GetCodecName() const override;
++
++  // Decoded frame will be dropped if its pts is smaller than this
++  // value. It shold be initialized before Input() or after Flush(). So it is
++  // safe to access it in OutputFrame without protecting.
++  Maybe<media::TimeUnit> mSeekTargetThreshold;
++
++  CMVideoFormatDescriptionRef mFormat;
++  VTDecompressionSessionRef mSession;
++  Atomic<bool> mIsHardwareAccelerated;
++  PerformanceRecorderMulti<DecodeStage> mPerformanceRecorder;
++
++};
++
++} // namespace mozilla
++
++#endif // mozilla_AppleVDADecoder_h
+diff --git a/dom/media/platforms/apple/AppleVDAFunctions.h b/dom/media/platforms/apple/AppleVDAFunctions.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..98f1710dc7becf523dfd7bc3004464ad6717c337
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleVDAFunctions.h
+@@ -0,0 +1,12 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++// Construct references to each of the VDA symbols we use.
++
++LINK_FUNC(VDADecoderCreate)
++LINK_FUNC(VDADecoderDecode)
++LINK_FUNC(VDADecoderFlush)
++LINK_FUNC(VDADecoderDestroy)
+diff --git a/dom/media/platforms/apple/AppleVDALinker.cpp b/dom/media/platforms/apple/AppleVDALinker.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f925bc4f2f1a25f307d8a787ee1c4278b0418f5
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleVDALinker.cpp
+@@ -0,0 +1,104 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include <dlfcn.h>
++
++#include "AppleVDALinker.h"
++#include "PlatformDecoderModule.h"
++#include "nsDebug.h"
++
++#define LOG(...) MOZ_LOG(sPDMLog, mozilla::LogLevel::Debug, (__VA_ARGS__))
++
++namespace mozilla {
++
++AppleVDALinker::LinkStatus
++AppleVDALinker::sLinkStatus = LinkStatus_INIT;
++
++void* AppleVDALinker::sLink = nullptr;
++CFStringRef AppleVDALinker::skPropWidth = nullptr;
++CFStringRef AppleVDALinker::skPropHeight = nullptr;
++CFStringRef AppleVDALinker::skPropSourceFormat = nullptr;
++CFStringRef AppleVDALinker::skPropAVCCData = nullptr;
++
++#define LINK_FUNC(func) typeof(func) func;
++#include "AppleVDAFunctions.h"
++#undef LINK_FUNC
++
++/* static */ bool
++AppleVDALinker::Link()
++{
++  if (sLinkStatus) {
++    return sLinkStatus == LinkStatus_SUCCEEDED;
++  }
++
++  const char* dlname =
++    "/System/Library/Frameworks/VideoDecodeAcceleration.framework/VideoDecodeAcceleration";
++
++  if (!(sLink = dlopen(dlname, RTLD_NOW | RTLD_LOCAL))) {
++    NS_WARNING("Couldn't load VideoDecodeAcceleration framework");
++    goto fail;
++  }
++
++#define LINK_FUNC(func)                                                   \
++  func = (typeof(func))dlsym(sLink, #func);                               \
++  if (!func) {                                                            \
++    NS_WARNING("Couldn't load VideoDecodeAcceleration function " #func ); \
++    goto fail;                                                            \
++  }
++#include "AppleVDAFunctions.h"
++#undef LINK_FUNC
++
++  skPropWidth = GetIOConst("kVDADecoderConfiguration_Width");
++  skPropHeight = GetIOConst("kVDADecoderConfiguration_Height");
++  skPropSourceFormat = GetIOConst("kVDADecoderConfiguration_SourceFormat");
++  skPropAVCCData = GetIOConst("kVDADecoderConfiguration_avcCData");
++
++  if (!skPropWidth || !skPropHeight || !skPropSourceFormat || !skPropAVCCData) {
++    goto fail;
++  }
++
++  LOG("Loaded VideoDecodeAcceleration framework.");
++  sLinkStatus = LinkStatus_SUCCEEDED;
++  return true;
++
++fail:
++  Unlink();
++
++  sLinkStatus = LinkStatus_FAILED;
++  return false;
++}
++
++/* static */ void
++AppleVDALinker::Unlink()
++{
++  if (sLink) {
++    LOG("Unlinking VideoDecodeAcceleration framework.");
++#define LINK_FUNC(func)                                                   \
++    func = nullptr;
++#include "AppleVDAFunctions.h"
++#undef LINK_FUNC
++    dlclose(sLink);
++    sLink = nullptr;
++    skPropWidth = nullptr;
++    skPropHeight = nullptr;
++    skPropSourceFormat = nullptr;
++    skPropAVCCData = nullptr;
++    sLinkStatus = LinkStatus_INIT;
++  }
++}
++
++/* static */ CFStringRef
++AppleVDALinker::GetIOConst(const char* symbol)
++{
++  CFStringRef* address = (CFStringRef*)dlsym(sLink, symbol);
++  if (!address) {
++    return nullptr;
++  }
++
++  return *address;
++}
++} // namespace mozilla
++#undef LOG
+diff --git a/dom/media/platforms/apple/AppleVDALinker.h b/dom/media/platforms/apple/AppleVDALinker.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0a204a3c8b2030211e75592f5b13eaa78f4ba3d2
+--- /dev/null
++++ b/dom/media/platforms/apple/AppleVDALinker.h
+@@ -0,0 +1,49 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* vim:set ts=2 sw=2 sts=2 et cindent: */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef AppleVDALinker_h
++#define AppleVDALinker_h
++
++extern "C" {
++#pragma GCC visibility push(default)
++#include "VideoDecodeAcceleration/VDADecoder.h"
++#pragma GCC visibility pop
++}
++
++#include "nscore.h"
++
++namespace mozilla {
++
++class AppleVDALinker
++{
++public:
++  static bool Link();
++  static void Unlink();
++  static CFStringRef skPropWidth;
++  static CFStringRef skPropHeight;
++  static CFStringRef skPropSourceFormat;
++  static CFStringRef skPropAVCCData;
++
++private:
++  static void* sLink;
++  static nsrefcnt sRefCount;
++
++  static enum LinkStatus {
++    LinkStatus_INIT = 0,
++    LinkStatus_FAILED,
++    LinkStatus_SUCCEEDED
++  } sLinkStatus;
++
++  static CFStringRef GetIOConst(const char* symbol);
++};
++
++#define LINK_FUNC(func) extern typeof(func)* func;
++#include "AppleVDAFunctions.h"
++#undef LINK_FUNC
++
++} // namespace mozilla
++
++#endif // AppleVDALinker_h
+diff --git a/dom/media/platforms/apple/AppleVTDecoder.h b/dom/media/platforms/apple/AppleVTDecoder.h
+index 575dee0cbb44933d4fd65863d319a2a9be8dd0f6..d1ac2db9227e4c94ccc8bb058f93e5040bee2a5d 100644
+--- a/dom/media/platforms/apple/AppleVTDecoder.h
++++ b/dom/media/platforms/apple/AppleVTDecoder.h
+@@ -9,6 +9,7 @@
+ #include <CoreMedia/CoreMedia.h>          // For CMVideoFormatDescriptionRef
+ #include <VideoToolbox/VideoToolbox.h>    // For VTDecompressionSessionRef
+ 
++#include "AppleVDADecoder.h"
+ #include "AppleDecoderModule.h"
+ #include "PerformanceRecorder.h"
+ #include "PlatformDecoderModule.h"
+diff --git a/dom/media/platforms/moz.build b/dom/media/platforms/moz.build
+index f70b074fda133efd6c1424d16e1128e1b629469d..3fe1de3483d087396b10a84931466f3285eaec54 100644
+--- a/dom/media/platforms/moz.build
++++ b/dom/media/platforms/moz.build
+@@ -97,6 +97,8 @@ if CONFIG["MOZ_APPLEMEDIA"]:
+         "apple/AppleDecoderModule.cpp",
+         "apple/AppleEncoderModule.cpp",
+         'apple/AppleUtils.cpp',
++        'apple/AppleVDADecoder.cpp',
++        'apple/AppleVDALinker.cpp',
+         "apple/AppleVTDecoder.cpp",
+         "apple/AppleVTEncoder.cpp",
+         "apple/AppleVTLinker.cpp",
+@@ -108,6 +110,7 @@ if CONFIG["MOZ_APPLEMEDIA"]:
+         "-framework AudioToolbox",
+         "-framework CoreMedia",
+         "-framework VideoToolbox",
++        "-framework VideoDecodeAcceleration",
+         # For some unknown reason, the documented method of using weak_import
+         # attribute doesn't work with VideoToolbox's functions.
+         # We want to lazily load _VTRegisterSupplementalVideoDecoderIfAvailable
+diff --git a/dom/webauthn/MacOSWebAuthnService.mm b/dom/webauthn/MacOSWebAuthnService.mm
+index 53885e5165627a804dca571936d0c287f2ce2490..8243c0e058cc0a74299e97899b40aabc2116699b 100644
+--- a/dom/webauthn/MacOSWebAuthnService.mm
++++ b/dom/webauthn/MacOSWebAuthnService.mm
+@@ -1383,7 +1383,7 @@ MacOSWebAuthnService::GetAutoFillEntriesForRpId(
+             credentials) {
+         nsTArray<RefPtr<nsIWebAuthnAutoFillEntry>> entries;
+         for (NSUInteger i = 0; i < credentials.count; i++) {
+-          const auto& credential = credentials[i];
++          const auto& credential = [credentials objectAtIndex:i];
+           nsAutoString userName;
+           nsCocoaUtils::GetStringForNSString(credential.name, userName);
+           nsAutoString credRpId;
+diff --git a/gfx/layers/NativeLayerCA.mm b/gfx/layers/NativeLayerCA.mm
+index 1fad79a07a3c3a8f1bed6ed7d7d2710bc625050f..dc83999b4aca886c21b8d06549283cd48e8a70c3 100644
+--- a/gfx/layers/NativeLayerCA.mm
++++ b/gfx/layers/NativeLayerCA.mm
+@@ -591,7 +591,7 @@ VideoLowPowerType NativeLayerRootCA::CheckVideoLowPower(
+     return VideoLowPowerType::FailBacking;
+   }
+ 
+-  CALayer* topContentCALayer = topCALayer.sublayers[0];
++  CALayer* topContentCALayer = [topCALayer.sublayers objectAtIndex:0];
+   if (![topContentCALayer isKindOfClass:[AVSampleBufferDisplayLayer class]]) {
+     // We didn't create a AVSampleBufferDisplayLayer for the top video layer.
+     // Try to figure out why by following some of the logic in
+diff --git a/memory/build/Zone.c b/memory/build/Zone.c
+index 20f3ec75a67d954134d058dfe5063d4bb06152f1..da72d2e12d367c9285c8f0068f3ac6d81b0bfd39 100644
+--- a/memory/build/Zone.c
++++ b/memory/build/Zone.c
+@@ -120,6 +120,10 @@ static void* zone_calloc(malloc_zone_t* zone, size_t num, size_t size) {
+ }
+ 
+ static void* zone_realloc(malloc_zone_t* zone, void* ptr, size_t size) {
++  // Lion's malloc_zone_realloc forwards realloc(NULL, size) directly to the
++  // zone callback. Newer Darwin versions handle this before calling the zone.
++  if (!ptr) return malloc_impl(size);
++
+   if (malloc_usable_size_impl(ptr)) return realloc_impl(ptr, size);
+ 
+   // Sometimes, system libraries call malloc_zone_* functions with the wrong
+diff --git a/netwerk/protocol/http/MicrosoftEntraSSOUtils.mm b/netwerk/protocol/http/MicrosoftEntraSSOUtils.mm
+index 33266d398dffcbb1f30a3793bb56f992b4bcf489..d5b2f0cb71a1680df9d6be07fc6edf90232a9965 100644
+--- a/netwerk/protocol/http/MicrosoftEntraSSOUtils.mm
++++ b/netwerk/protocol/http/MicrosoftEntraSSOUtils.mm
+@@ -93,7 +93,7 @@ class API_AVAILABLE(macos(13.3)) MicrosoftEntraSSOUtils final {
+   NSDictionary* headers = authenticatedResponse.allHeaderFields;
+   NSMutableString* headersString = [NSMutableString string];
+   for (NSString* key in headers) {
+-    [headersString appendFormat:@"%@: %@\n", key, headers[key]];
++    [headersString appendFormat:@"%@: %@\n", key, [headers objectForKey:key]];
+   }
+   MOZ_LOG(gMacOSWebAuthnServiceLog, mozilla::LogLevel::Debug,
+           ("SSORequestDelegate::didCompleteWithAuthorization: "
+@@ -106,7 +106,7 @@ class API_AVAILABLE(macos(13.3)) MicrosoftEntraSSOUtils final {
+   // {"header":{"x-ms-DeviceCredential”:”…”},”tenant_id”:”…”}],
+   // ”prt_headers":[{"header":{"x-ms-RefreshTokenCredential”:”…”},
+   // ”home_account_id”:”….”}]}
+-  NSString* ssoCookies = headers[@"sso_cookies"];
++  NSString* ssoCookies = [headers objectForKey:@"sso_cookies"];
+   if (!ssoCookies) {
+     MOZ_LOG(gMacOSWebAuthnServiceLog, mozilla::LogLevel::Debug,
+             ("SSORequestDelegate::didCompleteWithAuthorization: "
+@@ -134,8 +134,8 @@ class API_AVAILABLE(macos(13.3)) MicrosoftEntraSSOUtils final {
+   NSMutableArray* allHeaders = [NSMutableArray array];
+   nsCString entraSuccessLabel;
+ 
+-  if (ssoCookiesDict[@"device_headers"]) {
+-    [allHeaders addObject:ssoCookiesDict[@"device_headers"]];
++  if ([ssoCookiesDict objectForKey:@"device_headers"]) {
++    [allHeaders addObject:[ssoCookiesDict objectForKey:@"device_headers"]];
+   } else {
+     MOZ_LOG(gMacOSWebAuthnServiceLog, mozilla::LogLevel::Debug,
+             ("SSORequestDelegate::didCompleteWithAuthorization: "
+@@ -143,8 +143,8 @@ class API_AVAILABLE(macos(13.3)) MicrosoftEntraSSOUtils final {
+     entraSuccessLabel = "device_headers_missing"_ns;
+   }
+ 
+-  if (ssoCookiesDict[@"prt_headers"]) {
+-    [allHeaders addObject:ssoCookiesDict[@"prt_headers"]];
++  if ([ssoCookiesDict objectForKey:@"prt_headers"]) {
++    [allHeaders addObject:[ssoCookiesDict objectForKey:@"prt_headers"]];
+   } else {
+     MOZ_LOG(gMacOSWebAuthnServiceLog, mozilla::LogLevel::Debug,
+             ("SSORequestDelegate::didCompleteWithAuthorization: "
+@@ -173,12 +173,12 @@ class API_AVAILABLE(macos(13.3)) MicrosoftEntraSSOUtils final {
+       continue;
+     }
+     for (NSDictionary* headerDict in headerArray) {
+-      NSDictionary* headers = headerDict[@"header"];
++      NSDictionary* headers = [headerDict objectForKey:@"header"];
+       if (!headers) {
+         continue;
+       }
+       for (NSString* key in headers) {
+-        NSString* value = headers[key];
++        NSString* value = [headers objectForKey:key];
+         if (!value) {
+           continue;
+         }
+diff --git a/third_party/rust/cc/.cargo-checksum.json b/third_party/rust/cc/.cargo-checksum.json
+index 633bf5584fba42f5cf08cd721e38fba0fde54c0c..844caf2ab889a78924b584cec9aa0320d2fbde28 100644
+GIT binary patch
+delta 79
+zcmV~$%L#xm3;<Asg5be($4E4v_T~ic5KXd@jv+XOTlwBq@A}MTTbz)ZNhAtb0;Qxm
+fhyWW0slsW|Ijv!IM~_eo^OkX}O*!AaeB&_vjJFo<
+
+delta 77
+zcmV~$xeb6Y3;@6;5*>BMz>X8+jtR1ZKURV<keGt4xV!6BpS2ukQYQ<A4%Sj+a0hZW
+dO${0dz6%B_14xK80e904y$#G{jCYoA`2kTW73Kf{
+
+diff --git a/third_party/rust/cc/src/lib.rs b/third_party/rust/cc/src/lib.rs
+index d4c2fe3818f49366ee87218c932fea0a9202ceb3..c1b025333d97f18590b5892f24825cc34a4e2968 100644
+--- a/third_party/rust/cc/src/lib.rs
++++ b/third_party/rust/cc/src/lib.rs
+@@ -3972,7 +3972,7 @@ impl Build {
+                     let minor = deployment_target.next().unwrap_or(0);
+ 
+                     // If below 10.9, we ignore it and let the SDK's target definitions handle it.
+-                    if major == 10 && minor < 9 {
++                    if major == 10 && minor < 7 {
+                         self.cargo_output.print_warning(&format_args!(
+                             "macOS deployment target ({deployment_target_ver}) too low, it will be increased"
+                         ));
+diff --git a/toolkit/components/remote/nsMacRemoteServer.mm b/toolkit/components/remote/nsMacRemoteServer.mm
+index 126c9d3863ce32c7975f570311a39552218019a7..dc807d80b941d5753abb44c17f33f052f1fc72c9 100644
+--- a/toolkit/components/remote/nsMacRemoteServer.mm
++++ b/toolkit/components/remote/nsMacRemoteServer.mm
+@@ -36,7 +36,7 @@ void nsMacRemoteServer::HandleCommandLine(CFDataRef aData) {
+     NSDictionary* dict =
+         [NSKeyedUnarchiver unarchiveObjectWithData:(NSData*)aData];
+     if (dict && [dict isKindOfClass:[NSDictionary class]]) {
+-      NSArray* args = dict[@"args"];
++      NSArray* args = [dict objectForKey:@"args"];
+       if (!args) {
+         NS_ERROR("Wrong parameters passed to the Remote Server");
+         return;
+@@ -68,7 +68,7 @@ void nsMacRemoteServer::HandleCommandLine(CFDataRef aData) {
+       // in the current instance.
+       cmdLine->Run();
+ 
+-      NSNumber* raise = dict[@"raise"];
++      NSNumber* raise = [dict objectForKey:@"raise"];
+       if (!raise || [raise boolValue]) {
+         // Activating the application brings the most recent window to the
+         // foreground.
+diff --git a/toolkit/mozapps/update/updater/progressui_osx.mm b/toolkit/mozapps/update/updater/progressui_osx.mm
+index 39eb471c15504aa5dc16bc7e718b95b2ef66b020..b7275ccde1a4cab19925ac33700b8aa3b3a3ed07 100644
+--- a/toolkit/mozapps/update/updater/progressui_osx.mm
++++ b/toolkit/mozapps/update/updater/progressui_osx.mm
+@@ -117,9 +117,14 @@ int ShowProgressUI(bool indeterminate) {
+ 
+   sIndeterminate = indeterminate;
+   [NSApplication sharedApplication];
++  if(@available(macOS 10.8, *)) {
+   [[NSBundle mainBundle] loadNibNamed:@"MainMenu"
+                                 owner:NSApp
+                       topLevelObjects:nil];
++
++  } else {
++    [NSBundle loadNibNamed:@"MainMenu" owner:NSApp];
++  }
+   [NSApp run];
+ 
+   return 0;
+diff --git a/widget/cocoa/nsCocoaWindow.mm b/widget/cocoa/nsCocoaWindow.mm
+index a5cb05210ae59d84851e00267c2baa021508ee92..a294b68f46eb29cac07cf3eebf872fb02624f94e 100644
+--- a/widget/cocoa/nsCocoaWindow.mm
++++ b/widget/cocoa/nsCocoaWindow.mm
+@@ -6221,7 +6221,7 @@ int32_t nsCocoaWindow::GetWorkspaceID() {
+   if ([spaceIDs count]) {
+     // When spaces are found, return the first one.
+     // We don't support a single window painted across multiple places for now.
+-    sid = [spaceIDs[0] integerValue];
++    sid = [[spaceIDs objectAtIndex:0] integerValue];
+   } else {
+     // Fall back to the workspace that's currently active, which is '1' in the
+     // common case.
+@@ -9097,7 +9097,7 @@ static bool MaybeDropEventForModalWindow(NSEvent* aEvent, id aDelegate) {
+                        context:(void*)context {
+   if ([keyPath isEqualToString:@"revealAmount"]) {
+     [[self mainChildView] ensureNextCompositeIsAtomicWithMainThreadPaint];
+-    NSNumber* revealAmount = (change[NSKeyValueChangeNewKey]);
++    NSNumber* revealAmount = ([change objectForKey:NSKeyValueChangeNewKey]);
+     [self updateTitlebarShownAmount:[revealAmount doubleValue]];
+   } else {
+     [super observeValueForKeyPath:keyPath
+diff --git a/widget/cocoa/nsMacDockSupport.mm b/widget/cocoa/nsMacDockSupport.mm
+index 1505a36678ded5a9d746d79cacdd36356a491032..2053b322ea3e7e2c1682dfeae3a830002b72b07c 100644
+--- a/widget/cocoa/nsMacDockSupport.mm
++++ b/widget/cocoa/nsMacDockSupport.mm
+@@ -324,11 +324,11 @@ NSString* GetPathForApp(NSDictionary* aPersistantApp) {
+   if (![aPersistantApp isKindOfClass:[NSDictionary class]]) {
+     return nil;
+   }
+-  NSDictionary* tileData = aPersistantApp[kDockTileDataKey];
++  NSDictionary* tileData = [aPersistantApp objectForKey:kDockTileDataKey];
+   if (![tileData isKindOfClass:[NSDictionary class]]) {
+     return nil;
+   }
+-  NSDictionary* fileData = tileData[kDockFileDataKey];
++  NSDictionary* fileData = [tileData objectForKey:kDockFileDataKey];
+   if (![fileData isKindOfClass:[NSDictionary class]]) {
+     // Some special tiles may not have DockFileData but we can ignore those.
+     return nil;
+diff --git a/widget/cocoa/nsTouchBar.mm b/widget/cocoa/nsTouchBar.mm
+index 962dc24ed409ed9fcf221f15fcb97b85f4217c08..db942f83e4c254dfc01a1e40ba582237111ae1d9 100644
+--- a/widget/cocoa/nsTouchBar.mm
++++ b/widget/cocoa/nsTouchBar.mm
+@@ -90,8 +90,8 @@ static const uint32_t kInputIconSize = 16;
+         // identifier, that means updateItem fired before this initialization.
+         // The input cached by updateItem is more current, so we should use that
+         // one.
+-        if (self.mappedLayoutItems[newInputIdentifier]) {
+-          convertedInput = self.mappedLayoutItems[newInputIdentifier];
++        if ([self.mappedLayoutItems objectForKey:newInputIdentifier]) {
++          convertedInput = [self.mappedLayoutItems objectForKey:newInputIdentifier];
+         } else {
+           convertedInput = [[TouchBarInput alloc] initWithXPCOM:input];
+           // Add new input to dictionary for lookup of properties in delegate.
+@@ -144,7 +144,7 @@ static const uint32_t kInputIconSize = 16;
+     return nil;
+   }
+ 
+-  TouchBarInput* input = self.mappedLayoutItems[aIdentifier];
++  TouchBarInput* input = [self.mappedLayoutItems objectForKey:aIdentifier];
+   if (!input) {
+     return nil;
+   }
+@@ -214,7 +214,7 @@ static const uint32_t kInputIconSize = 16;
+   //   * It is contained within a popover, or
+   //   * It simply does not exist.
+   // We check for each possibility here.
+-  if (!self.mappedLayoutItems[[aInput nativeIdentifier]]) {
++  if (![self.mappedLayoutItems objectForKey:[aInput nativeIdentifier]]) {
+     if ([self maybeUpdateScrollViewChild:aInput]) {
+       return true;
+     }
+@@ -257,7 +257,7 @@ static const uint32_t kInputIconSize = 16;
+ 
+ - (bool)maybeUpdatePopoverChild:(TouchBarInput*)aInput {
+   for (NSTouchBarItemIdentifier identifier in self.mappedLayoutItems) {
+-    TouchBarInput* potentialPopover = self.mappedLayoutItems[identifier];
++    TouchBarInput* potentialPopover = [self.mappedLayoutItems objectForKey:identifier];
+     if ([potentialPopover baseType] != TouchBarInputBaseType::kPopover) {
+       continue;
+     }
+@@ -275,7 +275,7 @@ static const uint32_t kInputIconSize = 16;
+ 
+ - (bool)maybeUpdateScrollViewChild:(TouchBarInput*)aInput {
+   NSCustomTouchBarItem* scrollViewButton =
+-      self.scrollViewButtons[[aInput nativeIdentifier]];
++      [self.scrollViewButtons objectForKey:[aInput nativeIdentifier]];
+   if (scrollViewButton) {
+     // ScrollView buttons are similar to mainButtons except for their width.
+     [self updateMainButton:scrollViewButton
+@@ -289,12 +289,12 @@ static const uint32_t kInputIconSize = 16;
+   }
+   // Updating the TouchBarInput* in the ScrollView's mChildren array.
+   for (NSTouchBarItemIdentifier identifier in self.mappedLayoutItems) {
+-    TouchBarInput* potentialScrollView = self.mappedLayoutItems[identifier];
++    TouchBarInput* potentialScrollView = [self.mappedLayoutItems objectForKey:identifier];
+     if ([potentialScrollView baseType] != TouchBarInputBaseType::kScrollView) {
+       continue;
+     }
+     for (uint32_t i = 0; i < [[potentialScrollView children] count]; ++i) {
+-      TouchBarInput* child = [potentialScrollView children][i];
++      TouchBarInput* child = [[potentialScrollView children] objectAtIndex:i];
+       if (![[child nativeIdentifier]
+               isEqualToString:[aInput nativeIdentifier]]) {
+         continue;
+@@ -316,7 +316,7 @@ static const uint32_t kInputIconSize = 16;
+     return;
+   }
+ 
+-  TouchBarInput* input = self.mappedLayoutItems[aIdentifier];
++  TouchBarInput* input = [self.mappedLayoutItems objectForKey:aIdentifier];
+   if (!input) {
+     return;
+   }
+@@ -347,7 +347,7 @@ static const uint32_t kInputIconSize = 16;
+     return;
+   }
+ 
+-  TouchBarInput* input = self.mappedLayoutItems[aIdentifier];
++  TouchBarInput* input = [self.mappedLayoutItems objectForKey:aIdentifier];
+   if (!input) {
+     return;
+   }
+@@ -376,7 +376,7 @@ static const uint32_t kInputIconSize = 16;
+     return;
+   }
+ 
+-  TouchBarInput* input = self.mappedLayoutItems[aIdentifier];
++  TouchBarInput* input = [self.mappedLayoutItems objectForKey:aIdentifier];
+   if (!input) {
+     return;
+   }
+@@ -410,7 +410,7 @@ static const uint32_t kInputIconSize = 16;
+     return;
+   }
+ 
+-  TouchBarInput* input = self.mappedLayoutItems[aIdentifier];
++  TouchBarInput* input = [self.mappedLayoutItems objectForKey:aIdentifier];
+   if (!input || ![input children]) {
+     return;
+   }
+@@ -485,7 +485,7 @@ static const uint32_t kInputIconSize = 16;
+     return;
+   }
+ 
+-  TouchBarInput* input = self.mappedLayoutItems[aIdentifier];
++  TouchBarInput* input = [self.mappedLayoutItems objectForKey:aIdentifier];
+   if (!input || ![input title]) {
+     return;
+   }
+@@ -494,7 +494,7 @@ static const uint32_t kInputIconSize = 16;
+ 
+ - (NSTouchBarItem*)makeShareScrubberForIdentifier:
+     (NSTouchBarItemIdentifier)aIdentifier {
+-  TouchBarInput* input = self.mappedLayoutItems[aIdentifier];
++  TouchBarInput* input = [self.mappedLayoutItems objectForKey:aIdentifier];
+   // System-default share menu
+   NSSharingServicePickerTouchBarItem* servicesItem =
+       [[[NSSharingServicePickerTouchBarItem alloc]
+@@ -533,7 +533,7 @@ static const uint32_t kInputIconSize = 16;
+     return;
+   }
+ 
+-  TouchBarInput* input = self.mappedLayoutItems[identifier];
++  TouchBarInput* input = [self.mappedLayoutItems objectForKey:identifier];
+   if (!input) {
+     return;
+   }
+@@ -570,7 +570,7 @@ static const uint32_t kInputIconSize = 16;
+   mTouchBarHelper = nil;
+ 
+   for (NSTouchBarItemIdentifier identifier in self.mappedLayoutItems) {
+-    TouchBarInput* input = self.mappedLayoutItems[identifier];
++    TouchBarInput* input = [self.mappedLayoutItems objectForKey:identifier];
+     if (!input) {
+       continue;
+     }
+diff --git a/widget/nsPrinterListCUPS.cpp b/widget/nsPrinterListCUPS.cpp
+index 921edac1e9d037f88a02ee9c3ecd0c0a39976e24..5726f7b076618af4843528aa2f0cec09be2b8f96 100644
+--- a/widget/nsPrinterListCUPS.cpp
++++ b/widget/nsPrinterListCUPS.cpp
+@@ -115,6 +115,40 @@ nsTArray<PrinterInfo> nsPrinterListCUPS::Printers() const {
+   };
+ 
+   nsTArray<PrinterInfo> printerInfoList;
++#ifdef XP_MACOSX
++  if (!__builtin_available(macOS 10.9, *)) {
++    cups_dest_t* printers = nullptr;
++    const auto numPrinters = CupsShim().cupsGetDests(&printers);
++    printerInfoList.SetCapacity(numPrinters);
++
++    for (auto i : mozilla::IntegerRange(0, numPrinters)) {
++      cups_dest_t* dest = printers + i;
++      if (const char* printerType = CupsShim().cupsGetOption(
++              "printer-type", dest->num_options, dest->options)) {
++        nsresult rv;
++        int64_t type = nsAutoCString(printerType).ToInteger64(&rv);
++        if (NS_SUCCEEDED(rv) &&
++            (type & (CUPS_PRINTER_FAX | CUPS_PRINTER_SCANNER |
++                     CUPS_PRINTER_DISCOVERED))) {
++          continue;
++        }
++      }
++
++      cups_dest_t* ownedDest = nullptr;
++      mozilla::DebugOnly<const int> numCopied =
++          CupsShim().cupsCopyDest(dest, 0, &ownedDest);
++      MOZ_ASSERT(numCopied == 1);
++
++      nsString name;
++      GetDisplayNameForPrinter(*dest, name);
++      printerInfoList.AppendElement(
++          PrinterInfo{std::move(name), ownedDest, false});
++    }
++    CupsShim().cupsFreeDests(numPrinters, printers);
++    return printerInfoList;
++  }
++#endif
++
+   // cupsGetDests2 returns list of found printers without duplicates, unlike
+   // cupsEnumDests
+   cups_dest_t* printers = nullptr;
+@@ -150,7 +184,6 @@ nsTArray<PrinterInfo> nsPrinterListCUPS::Printers() const {
+           &CupsDestCallback, &printerInfoList)) {
+     return printerInfoList;
+   }
+-
+   // Another error occurred. Maybe printerInfoList could be partially
+   // populated, so perhaps we could return it without clearing it in the hope
+   // that there are some usable dests. However, presuambly CUPS doesn't
+diff --git a/xpcom/base/nsMacPreferencesReader.mm b/xpcom/base/nsMacPreferencesReader.mm
+index fa388c6cbea45390e280be6f5bd3b3671ce07932..a856fc1bacd46519acab4f9019c9d37fb4c553b8 100644
+--- a/xpcom/base/nsMacPreferencesReader.mm
++++ b/xpcom/base/nsMacPreferencesReader.mm
+@@ -42,7 +42,7 @@ static void EvaluateArray(JSONWriter* aWriter, NSArray* aArray) {
+ static void EvaluateDict(JSONWriter* aWriter,
+                          NSDictionary<NSString*, id>* aDict) {
+   for (NSString* key in aDict) {
+-    id value = aDict[key];
++    id value = [aDict objectForKey:key];
+     if ([value isKindOfClass:[NSString class]]) {
+       aWriter->StringProperty(MakeStringSpan([key UTF8String]),
+                               MakeStringSpan([value UTF8String]));
+@@ -83,7 +83,7 @@ static NSDictionary<NSString*, id>* DeviceManagedPreferences() {
+       stringWithFormat:@"/Library/Managed Preferences/%@.plist", bundleID];
+   NSDictionary<NSFileAttributeKey, id>* attributes =
+       [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+-  if (![attributes[NSFileOwnerAccountID] isEqual:@0] ||
++  if (![[attributes objectForKey:NSFileOwnerAccountID] isEqual:@0] ||
+       ([attributes filePosixPermissions] & (S_IWGRP | S_IWOTH))) {
+     return @{};
+   }
+@@ -114,7 +114,7 @@ static NSDictionary<NSString*, id>* UserPreferences(
+   NSDictionary<NSString*, id>* all =
+       [[NSUserDefaults standardUserDefaults] dictionaryRepresentation];
+   for (NSString* key in all) {
+-    if (aDeviceManaged[key] ||
++    if ([aDeviceManaged objectForKey:key] ||
+         !CFPreferencesAppValueIsForced((CFStringRef)key,
+                                        kCFPreferencesCurrentApplication)) {
+       continue;
+@@ -123,7 +123,7 @@ static NSDictionary<NSString*, id>* UserPreferences(
+         CFPreferencesCopyAppValue((CFStringRef)key,
+                                   kCFPreferencesCurrentApplication));
+     if (value) {
+-      user[key] = (id)value.get();
++      [user setObject:(id)value.get() forKey:key];
+     }
+   }
+   return user;
+@@ -133,7 +133,7 @@ static void WriteSource(JSONWriter* aWriter, const char* aName,
+                         NSDictionary<NSString*, id>* aDict) {
+   NSString* enabledKey = (NSString*)CFSTR(ENTERPRISE_POLICIES_ENABLED_KEY);
+   NSMutableDictionary<NSString*, id>* dict = [[aDict mutableCopy] autorelease];
+-  id enabled = dict[enabledKey];
++  id enabled = [dict objectForKey:enabledKey];
+   [dict removeObjectForKey:enabledKey];
+ 
+   aWriter->StartObjectProperty(MakeStringSpan(aName));

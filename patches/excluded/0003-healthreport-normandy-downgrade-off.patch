@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: health report, Normandy and profile-downgrade
+ protection off
+
+Excluded: browser/moz.configure turns off MOZ_SERVICES_HEALTHREPORT,
+  MOZ_NORMANDY and MOZ_BLOCK_PROFILE_DOWNGRADE. Not an old-macOS
+  need; whether each service stays on is decided in docs/SERVICES.md.
+Owner: services. Downgrade protection stays on in our build: it
+  guards a profile against being opened by an older version.
+Origin: Momiji commit 9dbe8be31f32 ("Patch: privacy-respect settings").
+---
+ browser/moz.configure | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/browser/moz.configure b/browser/moz.configure
+index 3ea3d88b93604f09067acbc4d26be5e8d4fda91b..ae5ba74ff0870c92983a178cf292ecd2de1d05f2 100644
+--- a/browser/moz.configure
++++ b/browser/moz.configure
+@@ -3,11 +3,11 @@
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+ imply_option("MOZ_PLACES", True)
+-imply_option("MOZ_SERVICES_HEALTHREPORT", True)
++imply_option("MOZ_SERVICES_HEALTHREPORT", False)
+ imply_option("MOZ_SERVICES_SYNC", True)
+ imply_option("MOZ_DEDICATED_PROFILES", True)
+-imply_option("MOZ_BLOCK_PROFILE_DOWNGRADE", True)
+-imply_option("MOZ_NORMANDY", True)
++imply_option("MOZ_BLOCK_PROFILE_DOWNGRADE", False)
++imply_option("MOZ_NORMANDY", False)
+ imply_option("MOZ_PROFILE_MIGRATOR", True)
+ 
+ 

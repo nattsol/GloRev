@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: extension signing turned off
+
+Excluded: browser/app/profile/firefox.js sets xpinstall.signatures.required
+  and extensions.langpacks.signatures.required to false. Not an
+  old-macOS change.
+Owner: services (extension signing). Our build keeps signing
+  required.
+Origin: Momiji commit 2f997ded7351.
+---
+ browser/app/profile/firefox.js | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/browser/app/profile/firefox.js b/browser/app/profile/firefox.js
+index d55a5b052a920b39da163f902d8e139d4a91ebbc..58451662d052b15f7785d28e41cd91326f82bb4c 100644
+--- a/browser/app/profile/firefox.js
++++ b/browser/app/profile/firefox.js
+@@ -70,8 +70,8 @@ pref("extensions.webextensions.remote", true);
+ pref("extensions.webextensions.pageActionIconDarkModeFilter.enabled", false);
+ 
+ // Require signed add-ons by default
+-pref("extensions.langpacks.signatures.required", true);
+-pref("xpinstall.signatures.required", true);
++pref("extensions.langpacks.signatures.required", false);
++pref("xpinstall.signatures.required", false);
+ 
+ // Enable data collection permissions.
+ pref("extensions.dataCollectionPermissions.enabled", true);

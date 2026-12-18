@@ -1,0 +1,128 @@
+Subject: [hardening] Stock protections as default preferences
+
+What: Adds browser/app/profile/00-hardening.js, packaged as
+  browser/defaults/preferences/00-hardening.js. It is listed under
+  JS_PREFERENCE_FILES (copied as written): Mozilla's preprocessor refuses a
+  JS_PREFERENCE_PP_FILES entry that has no preprocessor directive. Its values win over firefox.js
+  and the branding file because Firefox reads that folder in reverse name order.
+  It sets: developer-tools defaults Mozilla's own builds use; extension signing,
+  language-pack signing and data-collection consent on; new extensions found
+  only in the profile; Safe Browsing download-reputation lookups off; the
+  Google Safe Browsing lists limited to those Google serves to keys other than
+  Mozilla's (it serves two of the seven v5 lists, mwb-4b and csdda-32b, only to
+  Mozilla's key, and Firefox asks for all of them in one request, so with our
+  key the whole update fails with HTTP 404 and no list arrives); Mozilla's
+  remote settings changes (Normandy, Nimbus rollouts, remote recommendation
+  messages) off; sponsored new-tab items and sponsored address-bar suggestions off.
+Why an old macOS needs it: it does not. It restores what a build Mozilla does
+  not make loses (devtools defaults hang on MOZILLA_OFFICIAL; Mozilla's
+  unofficial branding turns off the console paste guard) and sets our stance on
+  Mozilla's remote services. Reasons per line: docs/SERVICES.md.
+OS versions: all.
+Origin: ours. Values copied from Mozilla 153.9.0esr: modules/libpref/init/all.js
+  (devtools.* under #ifdef MOZILLA_OFFICIAL), browser/app/profile/firefox.js
+  (signing, asrouter provider strings), browser/branding/unofficial (selfxss).
+Security-relevant: yes. It is the reason a fresh profile gets stock developer-
+  tools and extension defaults without a policy file.
+How to tell it works: about:config on a new profile shows each value as
+  "default" (not modified); devtools.chrome.enabled false,
+  devtools.debugger.remote-enabled false, devtools.selfxss.count 0,
+  xpinstall.signatures.required true, browser.urlbar.suggest.quicksuggest.sponsored
+  false and locked. With the Google key compiled in: about:url-classifier shows
+  provider google5 with a recent update time and no back-off, and Google's test
+  pages (testsafebrowsing.appspot.com/s/phishing.html, malware.html,
+  unwanted.html) open as about:blocked. Static check: the file is in browser/omni.ja at
+  defaults/preferences/00-hardening.js.
+---
+ browser/app/profile/00-hardening.js   | 55 ++++++++++++++++++++
+ browser/installer/package-manifest.in |  1 +
+ browser/moz.build                     |  3 ++
+ 3 files changed, 59 insertions(+)
+
+diff --git a/browser/app/profile/00-hardening.js b/browser/app/profile/00-hardening.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e94d12585241490a2aba0d423745a363e4bd621
+--- /dev/null
++++ b/browser/app/profile/00-hardening.js
+@@ -0,0 +1,55 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++// Defaults that keep stock Firefox protections in a build Mozilla does not
++// make. The file name sorts first, so it is read last among the browser's
++// default preference files and its values win over firefox.js and the
++// branding file. Every line is explained in docs/SERVICES.md.
++
++// Developer tools: the values Mozilla's own builds get from MOZILLA_OFFICIAL.
++pref("devtools.chrome.enabled", false, sticky);
++pref("devtools.debugger.remote-enabled", false, sticky);
++pref("devtools.aboutdebugging.local-tab-debugging", false);
++pref("devtools.aboutdebugging.showHiddenAddons", false);
++// Keeps the web console's guard against pasted code (unofficial branding sets 5).
++pref("devtools.selfxss.count", 0);
++pref("browser.dom.window.dump.enabled", false);
++pref("devtools.console.stdout.chrome", false);
++
++// Extensions. Signing is also compiled in (MOZ_REQUIRE_SIGNING=1).
++pref("xpinstall.signatures.required", true);
++pref("extensions.langpacks.signatures.required", true);
++pref("extensions.dataCollectionPermissions.enabled", true);
++// New extensions are found only in the profile, as in Firefox Release.
++pref("extensions.sideloadScopes", 1);
++
++// Safe Browsing. Google's download-reputation endpoint is not part of the
++// public Safe Browsing API.
++pref("browser.safebrowsing.downloads.remote.enabled", false);
++// Google serves two of Firefox's v5 lists, mwb-4b (goog-badbinurl-proto) and
++// csdda-32b (goog-downloadwhite-proto), only to Mozilla's key. Firefox asks for
++// every list in one request, so with any other key the whole update fails
++// (HTTP 404) and no list arrives. Both only feed download checks.
++pref("browser.safebrowsing.provider.google5.lists", "goog-phish-proto,googpub-phish-proto,goog-malware-proto,goog-unwanted-proto,goog-harmful-proto,goog-globalcache-proto");
++// The v4 fallback refuses the first of them too (HTTP 403), so it must not own
++// either list.
++pref("browser.safebrowsing.provider.google4.lists", "goog-phish-proto,googpub-phish-proto,goog-malware-proto,goog-unwanted-proto,goog-harmful-proto");
++
++// Settings changed remotely by Mozilla for its own builds.
++pref("app.normandy.enabled", false);
++pref("app.normandy.api_url", "");
++pref("nimbus.rollouts.enabled", false);
++pref("browser.newtabpage.activity-stream.asrouter.providers.cfr", "{\"id\":\"cfr\",\"enabled\":false,\"type\":\"remote-settings\",\"collection\":\"cfr\",\"updateCycleInMs\":3600000}");
++pref("browser.newtabpage.activity-stream.asrouter.providers.messaging-experiments", "{\"id\":\"messaging-experiments\",\"enabled\":false,\"type\":\"remote-experiments\",\"updateCycleInMs\":3600000}");
++pref("browser.newtabpage.activity-stream.asrouter.userprefs.cfr.addons", false);
++pref("browser.newtabpage.activity-stream.asrouter.userprefs.cfr.features", false);
++
++// Advertising sold by Mozilla for Firefox.
++pref("browser.newtabpage.activity-stream.showSponsored", false);
++pref("browser.newtabpage.activity-stream.system.showSponsored", false);
++pref("browser.newtabpage.activity-stream.showSponsoredTopSites", false);
++pref("browser.newtabpage.activity-stream.unifiedAds.tiles.enabled", false);
++pref("browser.newtabpage.activity-stream.unifiedAds.spocs.enabled", false);
++pref("browser.topsites.contile.enabled", false);
++pref("browser.urlbar.suggest.quicksuggest.sponsored", false, locked);
+diff --git a/browser/installer/package-manifest.in b/browser/installer/package-manifest.in
+index a8828834cf42f5e86d40d49a69ddd0311bccf6e4..04a9bb5a68a36207790a7d01cb68d255d6044605 100644
+--- a/browser/installer/package-manifest.in
++++ b/browser/installer/package-manifest.in
+@@ -269,6 +269,7 @@
+ 
+ ; [Default Preferences]
+ ; All the pref files must be part of base to prevent migration bugs
++@RESPATH@/browser/@PREF_DIR@/00-hardening.js
+ @RESPATH@/browser/@PREF_DIR@/firefox.js
+ @RESPATH@/browser/@PREF_DIR@/firefox-branding.js
+ @RESPATH@/greprefs.js
+diff --git a/browser/moz.build b/browser/moz.build
+index 5a03cfc6d3f8fe3a677d4d9e9894e69a98d0c01f..aab3b0ae5a9f0637d0836da8f36132df4fbc4599 100644
+--- a/browser/moz.build
++++ b/browser/moz.build
+@@ -54,6 +54,9 @@ if CONFIG["MOZ_ARTIFACT_BUILDS"]:
+ JS_PREFERENCE_PP_FILES += [
+     "app/profile/firefox.js",
+ ]
++JS_PREFERENCE_FILES += [
++    "app/profile/00-hardening.js",
++]
+ FINAL_TARGET_FILES.defaults += ["app/permissions"]
+ 
+ with Files("**"):

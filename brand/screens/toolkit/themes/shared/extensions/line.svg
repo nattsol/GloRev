@@ -1,0 +1,19 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="16"><svg x="0.48" y="0.24" width="15.04" height="15.04" viewBox="0 0 16 16" preserveAspectRatio="xMidYMid meet" overflow="visible"><g >
+  <defs>
+    <clipPath id="n82-face">
+      <path d="M7 1.5q1-1 2 0l5.5 5.5q1 1 0 2l-5.5 5q-1 1-2 0L1.5 9q-1-1 0-2Z"/>
+    </clipPath>
+  </defs>
+  <path d="M7 1.5q1-1 2 0l5.5 5.5q1 1 0 3L9 15q-1 1-2 0L1.5 10q-1-2 0-3Z" fill="#B32209"/>
+  <g clip-path="url(#n82-face)">
+    <path d="M0 0h16v16H0Z" fill="#FF7B10"/>
+    <path d="M0 0h9L8 8.5 0 6.5Z" fill="#FFD629"/>
+    <path d="M9 0h7v8.5L8 9Z" fill="#FFB719"/>
+    <path d="M8 8.5h8V16H7.5Z" fill="#EF2D10"/>
+    <path d="M0 9.5Q4 7.5 7.5 8.5q1 .5 3-1 2-1 5.5-1.5v3.5Q12 9.5 9.5 10q-4 0-9.5 2.5Z" fill="#0A1F4A"/>
+    <path d="M7 10.5q2.5-1.5 3.5-3Q12.5 6.5 16 6v2.5q-4.5.5-6 1.5Z" fill="#518CC2"/>
+  </g>
+</g></svg></svg>

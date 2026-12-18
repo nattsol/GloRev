@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Not carried: Momiji build tooling
+
+Excluded: RunCbindgen runs cargo metadata with --offline instead of
+  --frozen (so cargo may rewrite Cargo.lock; Momiji needs that because its
+  tree adds a dependency without the Cargo.lock line, which ours
+  cargo-lock-foreign-types adds), build/variables.py reads the source stamp from a git checkout
+  (our build starts from Mozilla's tarball, which carries
+  sourcestamp.txt), and mach's own build telemetry is forced off (the
+  recipe sets DISABLE_TELEMETRY=1 instead).
+Origin: Momiji commits 2f997ded7351 and 9dbe8be31f32.
+---
+ build/RunCbindgen.py          |  2 +-
+ build/variables.py            | 19 +++++++++++++++++++
+ python/mach/mach/telemetry.py |  6 +++---
+ 3 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/build/RunCbindgen.py b/build/RunCbindgen.py
+index bb0de610edb98f88ceb3a8b8a18ce3ba3a912f5a..2459b8aba3f97c83915534657dcc29e984f470e8 100644
+--- a/build/RunCbindgen.py
++++ b/build/RunCbindgen.py
+@@ -55,7 +55,7 @@ def generate_metadata(output, cargo_config):
+     # within a tree, the Rust dependencies have been vendored in so Cargo won't
+     # touch the lock file.
+     if not buildconfig.substs.get("JS_STANDALONE"):
+-        args.append("--frozen")
++        args.append("--offline")
+ 
+     stdout, returncode = _run_process(args)
+ 
+diff --git a/build/variables.py b/build/variables.py
+index 375ffde9610d8ebd1a7f9244079a1155828e5b94..2836775720e628e3750264281e7c12df12a99d7a 100644
+--- a/build/variables.py
++++ b/build/variables.py
+@@ -52,6 +52,23 @@ def get_hg_info(workdir):
+     return repo, changeset
+ 
+ 
++def get_git_info(workdir):
++    repo = get_program_output("git", "-C", workdir, "remote", "get-url", "origin")
++    if repo:
++        repo = repo.strip()
++        if repo.startswith("git@"):
++            host, path = repo[4:].split(":", 1)
++            repo = f"https://{host}/{path}"
++        elif repo.startswith("ssh://git@"):
++            repo = "https://" + repo[10:]
++        if repo.endswith(".git"):
++            repo = repo[:-4]
++
++    changeset = get_program_output("git", "-C", workdir, "rev-parse", "HEAD").strip()
++
++    return repo, changeset
++
++
+ def get_hg_changeset(path):
+     return get_program_output("hg", "-R", path, "parent", "--template={node}")
+ 
+@@ -94,6 +111,8 @@ def source_repo_header(output):
+         sourcestamp_path = os.path.join(buildconfig.topsrcdir, SOURCESTAMP_FILENAME)
+         if os.path.exists(os.path.join(buildconfig.topsrcdir, ".hg")):
+             repo, changeset = get_hg_info(buildconfig.topsrcdir)
++        elif os.path.exists(os.path.join(buildconfig.topsrcdir, ".git")):
++            repo, changeset = get_git_info(buildconfig.topsrcdir)
+         elif os.path.exists(sourcestamp_path):
+             repo, changeset = get_info_from_sourcestamp(sourcestamp_path)
+     elif not changeset:
+diff --git a/python/mach/mach/telemetry.py b/python/mach/mach/telemetry.py
+index 2b70b3f75a2debc3167d8a2d549718cd5fc4735a..eba41704b8b4d608e952e4a071ae360d184c7fe0 100644
+--- a/python/mach/mach/telemetry.py
++++ b/python/mach/mach/telemetry.py
+@@ -82,10 +82,10 @@ def is_applicable_telemetry_environment():
+ 
+ 
+ def is_telemetry_enabled(settings):
+-    if os.environ.get("DISABLE_TELEMETRY") == "1":
+-        return False
++    # if os.environ.get("DISABLE_TELEMETRY") == "1":
++    return False
+ 
+-    return settings.mach_telemetry.is_enabled
++    # return settings.mach_telemetry.is_enabled
+ 
+ 
+ def arcrc_path():
