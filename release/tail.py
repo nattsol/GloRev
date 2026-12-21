@@ -23,11 +23,26 @@ Phases, per draft, in order. tail/<version>/tail.json in OMB_RELEASE_HOME record
            another test running, the Mac waking fully mid-run) ends the night with no result and the next night tries
            again; OMB_MAC_STALL_NIGHTS nights in a row without a result is a notice. A failed suite, or anything left
            behind on the Mac, fails the release (exit 18).
+           The update part (docs/UPDATES.md, "Switching updates on"): when an earlier build exists (the newest published
+           release, else the newest draft that passed this test) and the updater is built, the earlier build is
+           installed on the Mac and offered this draft's complete update from the Mac's loopback address: it must
+           install, keep a profile's bookmark, login and setting, and start as the new build, and an update signed
+           with a throwaway key must be refused. The test update is made from the package for the oldest macOS, under
+           the test copy's own bundle id, and signed with the primary update key just before it runs. Its first pass
+           switches updates on (state/tail-state.json "updates"); a failed update test does not fail the release: the
+           release then offers nothing to installed copies (event update-failed). release/release.py tail
+           --update-proof DRAFT queues a build only for this test (a rebuild with a newer build id), run on a night
+           when no queued draft needs the Mac, never signed or published.
   sign     Fills the "Tested on a real Mac" line of NOTES.md, gathers the release files in the draft's release/
            folder, writes SHA256SUMS over them and signs it (SHA256SUMS.minisig, release/minisign.py) with the key
            OMB_SIGN_KEY_CMD prints. The key is read into this process's memory and never written anywhere. The
-           signature is checked against keys/minisign.pub before the phase passes (exit 19 otherwise).
-  publish  With OMB_PUBLISH=1: pushes the release commit and a tag v<version>, creates the release (GitHub through gh,
+           signature is checked against keys/minisign.pub before the phase passes (exit 19 otherwise). Once updates
+           are on (and OMB_UPDATES is not off), it also makes the complete update (<name>-<version>.complete.mar) from
+           the package for the oldest macOS, signs it with the primary update key (OMB_MAR_PRIMARY_KEY_CMD, loaded into
+           /dev/shm only), checks it against our certificate, its file list and its channel and version, and writes
+           update-<target>-<channel>.xml offering it; otherwise the update file stays empty (offers nothing).
+  publish  With OMB_PUBLISH=1: runs OMB_PUBLISH_GATE <commit> (a check of everything the push makes public; a non-zero
+           exit stops the publish, exit 22), pushes the release commit and a tag v<version>, creates the release (GitHub through gh,
            OMB_PUBLISH_REPO; or a local folder standing in for it, OMB_PUBLISH_DIR) with NOTES.md as its text and the
            release/ folder's files attached, then reads the release back and checks every file and the signature
            (exit 22 otherwise). With OMB_PUBLISH unset or 0 (the default) it writes PUBLISH-PLAN.md, saying exactly
@@ -39,23 +54,26 @@ OMB_MAC_RUNNER_ARGS (extra mac_runner.py arguments, e.g. --watch-apps; OMB_MAC_R
 argument per line), OMB_MAC_HOLD (a file whose presence stops
 every Mac test; default <OMB_RELEASE_HOME>/state/MAC-HOLD), OMB_MAC_SOUND (auto, always or never), OMB_MAC_LABEL
 (smoke expectations label, default omb), OMB_MAC_STALL_NIGHTS (default 4), OMB_MAC_RUNNER (the runner; for tests),
-OMB_SIGN_KEY_CMD, OMB_PUBLISH, OMB_PUBLISH_REPO, OMB_PUBLISH_DIR, OMB_PUBLISH_GIT (git remote to push to),
+OMB_SIGN_KEY_CMD, OMB_MAR_PRIMARY_KEY_CMD (prints the update key's secret-store entry), OMB_MAR_CHANNEL_ID, OMB_UPDATE_URL,
+OMB_UPDATES (auto: offer each release once the update test has passed; off: every release offers nothing),
+OMB_MAC_UPDATE_TEST (auto, or never), OMB_PUBLISH_GATE, OMB_PUBLISH, OMB_PUBLISH_REPO, OMB_PUBLISH_DIR, OMB_PUBLISH_GIT (git remote to push to),
 OMB_PUBLISH_MIRRORS (more remotes), OMB_PUBLISH_SOURCE (0: leave out Mozilla's source tarball), OMB_TAIL_BEFORE (a
 command run at the night's slot, before the Mac is checked, that may queue a newer build in the draft's place with
 tail --add; the tail then tests that one), OMB_NOW and
 OMB_TAIL_NO_SLEEP=1 (a fake clock, for tests).
 
-Events for OMB_NOTIFY: mactest-passed, mactest-skipped, mactest-stalled, signed, publish-held, published, failed,
-notes-pending; then tail-done, once, at the end of a run that sent any of those (or stopped with an error): its path is
+Events for OMB_NOTIFY: mactest-passed, mactest-skipped, mactest-stalled, update-passed, update-failed, signed,
+publish-held, published, failed, notes-pending; then tail-done, once, at the end of a run that sent any of those (or stopped with an error): its path is
 state/TAIL-LAST.txt, whose first line sums up the whole run in one line and whose rest is the detail. A notify command
 that wants one notice a night sends tail-done and only logs the others.
 """
-import datetime as dt, fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, signal, subprocess, sys, time
+import datetime as dt, fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, signal, subprocess, sys, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import minisign  # noqa: E402
+import updates  # noqa: E402
 
 try:
     from zoneinfo import ZoneInfo
@@ -173,6 +191,12 @@ class Settings:
         self.label = e.get('OMB_MAC_LABEL', 'omb')
         self.stall_nights = int(e.get('OMB_MAC_STALL_NIGHTS', '4'))
         self.key_cmd = e.get('OMB_SIGN_KEY_CMD', '')
+        self.mar_key_cmd = e.get('OMB_MAR_PRIMARY_KEY_CMD', '')
+        self.mar_channel = e.get('OMB_MAR_CHANNEL_ID', '')
+        self.update_url = e.get('OMB_UPDATE_URL', '')
+        self.updates = e.get('OMB_UPDATES', 'auto')
+        self.update_test = e.get('OMB_MAC_UPDATE_TEST', 'auto')
+        self.publish_gate = e.get('OMB_PUBLISH_GATE', '')
         self.publish = e.get('OMB_PUBLISH', '0') == '1'
         self.pub_repo = e.get('OMB_PUBLISH_REPO', '')
         self.pub_dir = e.get('OMB_PUBLISH_DIR', '')
@@ -624,19 +648,24 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
         raise TailFail('tool', 'OMB_MAC_HOST is not set: there is no test Mac to run on')
     rec = D.rec['phases'].setdefault('mactest', {})
     nights = rec.setdefault('nights', [])
+    proof = D.rec.get('kind') == 'update-proof'
     if retry:
         rec.pop('failed', None); rec['ok'] = False
+        if proof:
+            rec.get('parts', {}).pop('update', None)
     zipn = D.main_zip()
     zpath = os.path.join(D.draft, zipn)
     zsha = open(zpath + '.sha256').read().split()[0]
     if sha256_file(zpath) != zsha:
         raise TailFail('mactest', f'{zipn} in the draft does not match its .sha256', [zpath])
     bi = read_buildinfo(D.draft)
-    new = {'version': D.v, 'commit': bi.get('commit', ''), 'mozilla_tag': moz_tag(D.v), 'zip_sha256': zsha}
+    new = {'version': D.v, 'commit': bi.get('commit', ''), 'mozilla_tag': '' if proof else moz_tag(D.v), 'zip_sha256': zsha}
     st = load_t(ctx.cfg)
     mac = st.get('mac', {})
     parts = rec.setdefault('parts', {})
-    if 'sound_needed' not in rec or retry:
+    if proof:
+        rec['sound_needed'], rec['sound_reasons'] = False, ['a build for the update test only']
+    elif 'sound_needed' not in rec or retry:
         if s.sound == 'never':
             need, why = False, ['OMB_MAC_SOUND=never']
         elif s.sound == 'always':
@@ -647,10 +676,33 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
         rec['sound_against'] = mac.get('last_sound')
         D.save()
         log(f'{D.v}: sound check {"needed" if need else "not needed"}: {"; ".join(why) or "no sound-path change"}')
-    todo = ['headless'] + (['sound'] if rec['sound_needed'] else [])
+    todo = [] if proof else ['headless'] + (['sound'] if rec['sound_needed'] else [])
+    plan = None
+    if s.update_test != 'never' and parts.get('update', {}).get('outcome') not in ('passed', 'failed'):
+        plan = update_plan(ctx, D)
+        if plan:
+            todo.append('update')
+        D.save()
     todo = [p for p in todo if not parts.get(p, {}).get('ok')]
     if not todo:
         return True
+    prep = None
+    if 'update' in todo:
+        # The slow part (making the test updates, about an hour of one core on a busy machine) happens whenever the
+        # tail first sees the draft, hours before the slot, and is kept for later nights; it never touches the Mac.
+        try:
+            prep = prepare_update(ctx, D, plan)
+        except (updates.UpdateError, TailFail, OSError, subprocess.SubprocessError) as e:
+            res = {'part': 'update', 'outcome': 'failed', 'ok': False, 'at': time.time(), 'prepare': True,
+                   'why': f'the test update could not be made: {getattr(e, "what", None) or e}',
+                   'detail': str(getattr(e, 'detail', ''))[-2000:], 'from_version': plan['from']['version']}
+            parts['update'] = res
+            D.save()
+            log(f'{D.v}: {res["why"]}')
+            ctx.notify('update-failed', D.path)
+            todo.remove('update')
+            if not todo:   # nothing else was left to run: the Mac test is complete without the update part
+                return mactest_done(ctx, D, new)
 
     now_l = s.local()
     key, w0, w1, mid = night_of(s, now_l)
@@ -676,6 +728,11 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
                 if (slot0 - now_l).total_seconds() > 8 * 3600:
                     log(f'{D.v}: tonight\'s slot {slot0:%Y-%m-%d %H:%M} is more than 8 hours away; the nightly timer starts it')
                     return False
+            elif s.local() > latest:
+                log(f'{D.v}: past the latest start ({latest:%H:%M}) of tonight\'s window; the next night tries')
+                return False
+        if not force_now:
+            if s.local() < slot0:
                 log(f'{D.v}: waiting for the slot {slot0:%H:%M} {s.tzname} ({why})')
                 s.sleep_until(slot0.timestamp(), hold_check)
             elif s.local() > latest:
@@ -684,7 +741,7 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
         night['at'] = s.now()
         # 0. a newer build may have finished since the draft was queued: the hook queues it, and that one is tested
         hook = os.environ.get('OMB_TAIL_BEFORE', '')
-        if hook:
+        if hook and not proof:
             try:
                 h = subprocess.run(hook, shell=True, capture_output=True, text=True, timeout=1800)
                 log(f'OMB_TAIL_BEFORE exited {h.returncode}: {(h.stdout + h.stderr).strip()[-600:]}')
@@ -708,7 +765,10 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
         # 2. each part through the runner
         for part in todo:
             hold_check()
-            res = run_part(ctx, D, part, zpath, zsha, key)
+            if part == 'update':
+                res = run_update_part(ctx, D, plan, prep, key)
+            else:
+                res = run_part(ctx, D, part, zpath, zsha, key)
             parts[part] = res
             D.save()
             if res['outcome'] == 'doubt':
@@ -717,9 +777,16 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
                 night['outcome'], night['why'] = 'interrupted', res['why']
                 break
             if res['outcome'] == 'failed':
+                if part == 'update' and not res.get('trace'):
+                    # the release is still good for new installs: it goes out offering nothing to installed copies
+                    log(f'{D.v}: the update test failed: {res["why"]}')
+                    ctx.notify('update-failed', res.get('records') or D.path)
+                    continue
                 night['outcome'], night['why'] = 'failed', res['why']
                 nights.append(night); D.save()
                 raise TailFail('mactest', f'{part} on the Mac: {res["why"]}', res.get('evidence', []))
+            if part == 'update':
+                update_passed(ctx, D, plan, res)
         else:
             night['outcome'] = 'passed'
     except Doubt as e:
@@ -738,9 +805,20 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
         if streak >= s.stall_nights:
             ctx.notify('mactest-stalled', D.path)
         return False
-    # passed: record the build as the last one tested there (and with sound, when the sound check ran)
+    return mactest_done(ctx, D, new)
+
+
+def mactest_done(ctx, D, new):
+    rec = D.rec['phases']['mactest']
+    parts = rec.get('parts', {})
     rec['ok'] = True
     rec['passed_at'] = time.time()
+    if D.rec.get('kind') == 'update-proof':   # a build for the update test only: never signed or published
+        u = parts.get('update', {})
+        D.rec['result'] = 'update test passed: updates are on' if u.get('ok') else f'update test failed: {u.get("why")}'
+        D.save()
+        return True
+    # passed: record the build as the last one tested there (and with sound, when the sound check ran)
     D.save()
     st = load_t(ctx.cfg)
     m = st.setdefault('mac', {})
@@ -752,7 +830,7 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
     return True
 
 
-def run_part(ctx, D, part, zpath, zsha, key):
+def run_part(ctx, D, part, zpath, zsha, key, spec=None):
     s = ctx.s
     out = D.p('mac', f'{key}-{part}')
     shutil.rmtree(out, ignore_errors=True)
@@ -761,8 +839,10 @@ def run_part(ctx, D, part, zpath, zsha, key):
            '--out', out, '--go', '--fake-home', '--idle-min', '99999999', '--wait-others', '0'] + s.runner_args
     if part == 'headless':
         cmd += ['--sandbox-logging', '--smoke-args', '--env MOZ_LOG=cubeb:4']
-    else:
+    elif part == 'sound':
         cmd += ['--full-wake', '240', '--smoke-args', f'--sound --only {SOUND_ONLY} --env MOZ_LOG=AudioStream:4,cubeb:4']
+    elif part == 'update':
+        cmd += ['--update-test', spec]
     if part == 'sound':
         ctx.act.merge([(s.now(), 'ours_start', D.v)])
     log(f'{D.v}: {part} test on the Mac: {" ".join(shlex.quote(c) for c in cmd)}')
@@ -789,8 +869,8 @@ def run_part(ctx, D, part, zpath, zsha, key):
         except Doubt as e:
             sweep = f'(sweep could not run: {e})'
         open(os.path.join(out, 'sweep.txt'), 'w').write(sweep)
-        res.update(outcome='failed', why=f'the runner ended ({rc}) without its record, so what it left on the Mac is '
-                   'not proven; a sweep of its run folders ran (sweep.txt)', evidence=[out])
+        res.update(outcome='failed', trace=True, why=f'the runner ended ({rc}) without its record, so what it left on the '
+                   'Mac is not proven; a sweep of its run folders ran (sweep.txt)', evidence=[out])
         return res
     m = json.load(open(rj))
     steps = {x['name']: x for x in m.get('steps', [])}
@@ -801,6 +881,11 @@ def run_part(ctx, D, part, zpath, zsha, key):
                  'failed': [r.get('name') or r.get('check') for r in sj.get('results', [])
                             if isinstance(r, dict) and str(r.get('status', r.get('result', ''))).lower() in ('fail', 'error')]}
     res['smoke'] = smoke
+    if part == 'update' and os.path.exists(os.path.join(out, 'update.json')):
+        uj = json.load(open(os.path.join(out, 'update.json')))
+        res['update'] = {'verdict': uj.get('verdict'), 'failed': [c.get('id') for c in uj.get('checks', [])
+                                                                  if c.get('status') != 'pass'],
+                         'from_build_id': uj.get('from_build_id'), 'to_build_id': uj.get('to_build_id')}
     res['clean'] = m.get('clean')
     if 'verify-clean' in steps:
         vc = steps['verify-clean']
@@ -808,14 +893,14 @@ def run_part(ctx, D, part, zpath, zsha, key):
     if rc == 3 or (rc != 0 and 'stop' in steps and 'smoke' not in steps):
         res.update(outcome='doubt', why=steps.get('stop', {}).get('why', f'the runner stopped before the suite (exit {rc})'))
         if m.get('clean') is False:
-            res.update(outcome='failed', why=res['why'] + '; and it left something on the Mac', evidence=[out])
+            res.update(outcome='failed', trace=True, why=res['why'] + '; and it left something on the Mac', evidence=[out])
         return res
     if rc == 4:
         res.update(outcome='doubt', why='copying or unpacking the build on the Mac failed: ' +
                    steps.get('stop', {}).get('why', '(see run.log)')[:300])
         return res
     if m.get('clean') is not True:
-        res.update(outcome='failed', why=f'the runner left something on the Mac: {res.get("left")}', evidence=[rj])
+        res.update(outcome='failed', trace=True, why=f'the runner left something on the Mac: {res.get("left")}', evidence=[rj])
         return res
     if steps.get('smoke', {}).get('stopped_because_the_mac_woke'):
         res.update(outcome='interrupted', why='the Mac woke fully during the test; the run stopped and cleaned up')
@@ -824,12 +909,241 @@ def run_part(ctx, D, part, zpath, zsha, key):
         if part == 'sound' and 'full-wake' not in steps:
             res.update(outcome='doubt', why='the sound check did not wake the Mac fully (no full-wake step)')
             return res
+        if part == 'update' and res.get('update', {}).get('verdict') != 'pass':
+            res.update(outcome='failed', why='the runner passed but update.json does not say pass', evidence=[out])
+            return res
         res.update(outcome='passed', ok=True, why='')
+        return res
+    if part == 'update':
+        res.update(outcome='failed', why=f'the update test failed (exit {m.get("smoke_rc")}; failed checks: '
+                   f'{res.get("update", {}).get("failed") or "no update.json"})',
+                   evidence=[os.path.join(out, 'update.json'), rj, os.path.join(out, 'run.log')])
         return res
     res.update(outcome='failed', why=f'the smoke suite failed (exit {m.get("smoke_rc")}; failed checks: '
                f'{smoke.get("failed") or smoke.get("counts")})', evidence=[os.path.join(out, 'smoke.json'), rj,
                                                                          os.path.join(out, 'run.log')])
     return res
+
+
+# ---- the update part: an earlier build updated to this one on the Mac ---------------------------------------------
+def source_tarball(ctx, D):
+    """(path, sha256) of Mozilla's verified source tarball this draft was built from (run folder or download cache)."""
+    bi = read_buildinfo(D.draft)
+    if not bi.get('source_sha256'):
+        raise TailFail('sign', 'BUILDINFO.txt names no source tarball and sha256', [os.path.join(D.draft, 'BUILDINFO.txt')])
+    base = os.path.basename(bi['source_url'])
+    cands = []
+    run_dir = D.rec.get('run_dir')
+    if run_dir:
+        cands.append(os.path.join(run_dir, 'source', base))
+    cands.append(os.path.join(ctx.cfg.dl, bi['source_sha256'][:16] + '-' + base))
+    tar = next((c for c in cands if os.path.exists(c)), None)
+    if not tar or sha256_file(tar) != bi['source_sha256']:
+        raise TailFail('sign', f'Mozilla\'s source tarball {base} with sha256 {bi["source_sha256"][:16]}... is not '
+                       'in the run folder or the download cache', cands)
+    return tar, bi['source_sha256']
+
+
+def mar_tools(ctx, D):
+    tar, sha = source_tarball(ctx, D)
+    return updates.Tools(os.path.join(ctx.home, 'tools', 'mar'), tar, sha, ctx.repo).make()
+
+
+def our_certs(ctx, D):
+    """Our two update certificates as the draft's own commit compiles them in (services-mar-certs.patch)."""
+    commit = read_buildinfo(D.draft).get('commit', '')
+    r = git(['-C', ctx.repo, 'show', f'{commit}:patches/hardening/services-mar-certs.patch'])
+    if r.returncode:
+        p = os.path.join(ctx.repo, 'patches', 'hardening', 'services-mar-certs.patch')
+        if not os.path.exists(p):
+            raise TailFail('sign', 'no services-mar-certs.patch to read our update certificates from', [p])
+        text = open(p).read()
+    else:
+        text = r.stdout
+    return updates.certs_from_patch(text, D.p('certs'))
+
+
+def display_version(D):
+    return D.rec.get('display_version') or D.v
+
+
+def update_from(ctx, D, to):
+    """The earlier build the update part installs first: the newest published release, else the newest draft that
+    passed its Mac test, older than this draft (or the same version with an older build id). Its package for the
+    oldest tested macOS (main_zip), checked against its .sha256. None when there is none."""
+    st = load_t(ctx.cfg)
+    cands = []
+    for v, p in st.get('published', {}).items():
+        cands.append((v, 'published', p))
+    for v in st.get('tail', {}):
+        X = Draft(ctx, v)
+        if X.rec.get('phases', {}).get('mactest', {}).get('ok') and not X.rec.get('result', '').startswith('superseded'):
+            cands.append((v, 'tested', {}))
+    best = None
+    for v, how, p in cands:
+        X = Draft(ctx, v)
+        dr = p.get('draft') or X.rec.get('draft')
+        if not dr or not os.path.isdir(dr) or os.path.abspath(dr) == os.path.abspath(D.draft):
+            continue
+        try:
+            X.rec['draft'] = dr
+            z = X.main_zip()
+            zp = next((c for c in (os.path.join(dr, 'release', z), os.path.join(dr, z)) if os.path.exists(c)), None)
+            want = open(os.path.join(dr, z + '.sha256')).read().split()[0]
+            if not zp or (p.get('zip_sha256') and p['zip_sha256'] != want) or sha256_file(zp) != want:
+                continue
+            info = updates.app_info(zp)
+        except (TailFail, OSError, IndexError, updates.UpdateError, zipfile.BadZipFile):
+            continue
+        if vkey(v) > vkey(display_version(D)) or (vkey(v) == vkey(display_version(D)) and info['build_id'] >= to['build_id']):
+            continue
+        k = (vkey(v), how == 'published', info['build_id'])
+        if best is None or k > best[0]:
+            best = (k, {'version': v, 'how': how, 'zip': zp, 'zip_sha256': want, 'build_id': info['build_id'],
+                        'app_version': info['version'], 'channels': info['channels'], 'bundle_id': info['bundle_id']})
+    return best[1] if best else None
+
+
+def update_plan(ctx, D):
+    """What the update part tests: the earlier build installed first and this draft's update; None (and why, in the
+    record) when there is nothing to test."""
+    rec = D.rec['phases']['mactest']
+    try:
+        pkg = updates.oldest_package(D.draft)
+        to = updates.app_info(os.path.join(D.draft, pkg))
+    except (updates.UpdateError, OSError, KeyError, zipfile.BadZipFile) as e:
+        rec['update_skip'] = f'this draft\'s package cannot be read: {e}'
+        return None
+    if not to['updater']:
+        rec['update_skip'] = 'the updater is not built into this draft'
+        return None
+    fr = update_from(ctx, D, to)
+    if not fr:
+        rec['update_skip'] = 'no earlier build to update from yet (none published or tested on the Mac)'
+        return None
+    rec.pop('update_skip', None)
+    channel = ctx.s.mar_channel or (to['channels'][:1] or [''])[0]
+    plan = {'from': fr, 'to': {'package': pkg, 'version': to['version'], 'build_id': to['build_id'],
+                                'bundle_id': to['bundle_id'], 'display_version': display_version(D)},
+            'channel': channel}
+    rec['update_plan'] = plan
+    return plan
+
+
+def prepare_update(ctx, D, plan):
+    """Before the slot: the tools, this draft's test update (unsigned; signed just before it runs), an update signed
+    with a throwaway key (refused), and, when updates may be offered, the release's own update (unsigned)."""
+    t = mar_tools(ctx, D)
+    certs = our_certs(ctx, D)
+    d = D.p('update')
+    os.makedirs(d, exist_ok=True)
+    to, fr, ch = plan['to'], plan['from'], plan['channel']
+    pkgzip = os.path.join(D.draft, to['package'])
+    info = updates.app_info(pkgzip)
+    if ch not in info['channels'] or ch not in fr['channels']:
+        raise TailFail('mactest', f'the update channel {ch!r} is not accepted by both builds (this draft '
+                       f'{info["channels"]}, the earlier build {fr["channels"]})')
+    if fr['bundle_id'] != info['bundle_id']:
+        raise TailFail('mactest', f'the bundle ids differ (earlier build {fr["bundle_id"]}, this draft {info["bundle_id"]})')
+    prep = D.rec['phases']['mactest'].get('update_prep') or {}
+    ident = f'{sha256_file(pkgzip)} {ch}'
+    if prep.get('ident') != ident or not all(os.path.exists(prep.get(k, '')) for k in ('unsigned', 'refused')):
+        test_id = info['bundle_id'] + '.omb-test'   # the runner's test copy has this id (tests/runner/mac_runner.py)
+        # the release's own update (the slow part, kept for the sign phase), and from it the test update: the same
+        # bytes but for Contents/Info.plist, which carries the test copy's bundle id
+        rel = release_mar_unsigned(ctx, D, t, info, ch)
+        unsigned = updates.rebrand_mar(t, rel, os.path.join(d, 'test.unsigned.mar'), info['version'], ch, test_id,
+                                       os.path.join(d, 'work'))
+        updates.check_mar(t, unsigned, info, ch)
+        db, nick, cert = updates.throwaway_key(t)
+        try:
+            tiny = updates.tiny_mar(t, os.path.join(d, 'refused.unsigned.mar'), info['version'], ch, os.path.join(d, 'work'))
+            refused = updates.sign_throwaway(t, tiny, os.path.join(d, 'refused.mar'), db, nick, cert)
+            os.remove(tiny)
+        finally:
+            shutil.rmtree(db, ignore_errors=True)
+        ok, out = updates.verify(t, refused, [certs['primary'], certs['secondary']])
+        if ok:
+            raise TailFail('mactest', 'the update signed with a throwaway key verifies against our certificates', [refused], out)
+        prep = {'ident': ident, 'unsigned': unsigned, 'refused': refused, 'test_bundle_id': test_id,
+                'unsigned_sha256': sha256_file(unsigned), 'made_at': time.time()}
+        D.rec['phases']['mactest']['update_prep'] = prep
+        D.save()
+    return dict(prep, tools=t, certs=certs, info=info)
+
+
+def release_mar_name(ctx, D):
+    return f'{brand(ctx.repo).get("BRAND_SHORT", "omb")}-{display_version(D)}.complete.mar'
+
+
+def release_mar_unsigned(ctx, D, t, info, channel):
+    """The release's complete update, unsigned (D.p('mar')), made once per package."""
+    pkg = updates.oldest_package(D.draft)
+    pkgzip = os.path.join(D.draft, pkg)
+    out = D.p('mar', release_mar_name(ctx, D) + '.unsigned')
+    rec = D.rec.setdefault('release_mar', {})
+    ident = f'{sha256_file(pkgzip)} {channel}'
+    if rec.get('ident') == ident and os.path.exists(out) and sha256_file(out) == rec.get('sha256'):
+        return out
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    updates.make_mar(t, pkgzip, out, info['version'], channel, D.p('mar', 'work'))
+    updates.check_mar(t, out, info, channel)
+    D.rec['release_mar'] = {'ident': ident, 'sha256': sha256_file(out), 'package': pkg, 'path': out}
+    D.save()
+    return out
+
+
+def run_update_part(ctx, D, plan, prep, key):
+    """Sign this draft's test update with the primary key, run the update test through the runner, then remove the
+    signed test file (its sha256 stays in the record)."""
+    s = ctx.s
+    base = {'part': 'update', 'at': time.time(), 'from_version': plan['from']['version'],
+            'from_build_id': plan['from']['build_id'], 'to_build_id': plan['to']['build_id']}
+    if not s.mar_key_cmd:
+        return dict(base, outcome='failed', ok=False, why='OMB_MAR_PRIMARY_KEY_CMD is not set: no key to sign the test update')
+    d = D.p('update')
+    signed = os.path.join(d, 'test.mar')
+    try:
+        updates.sign(prep['tools'], prep['unsigned'], signed, s.mar_key_cmd, [prep['certs']['primary']])
+        ok, vout = updates.verify(prep['tools'], signed, [prep['certs']['primary']])
+        if not ok:
+            raise updates.UpdateError('the signed test update does not verify against our primary certificate', [signed], vout)
+    except (updates.UpdateError, subprocess.SubprocessError, OSError) as e:
+        if os.path.exists(signed):
+            os.remove(signed)
+        return dict(base, outcome='failed', ok=False, why=f'signing the test update failed: {getattr(e, "what", None) or e}',
+                    detail=str(getattr(e, 'detail', ''))[-1500:])
+    to = plan['to']
+    upd_name = (s.update_url.rstrip('/').rsplit('/', 1)[-1] or 'update-%BUILD_TARGET%-%CHANNEL%.xml')
+    spec = {'good_mar': signed, 'bad_mar': prep['refused'], 'app_version': to['version'],
+            'display_version': to['display_version'], 'build_id': to['build_id'],
+            'from_build_id': plan['from']['build_id'], 'from_version': plan['from']['version'],
+            'channel': plan['channel'], 'tag': 'v' + to['display_version'], 'mar_name': release_mar_name(ctx, D),
+            'update_file': upd_name, 'bundle_id': prep['test_bundle_id'], 'test_mar_sha256': sha256_file(signed)}
+    sp = os.path.join(d, 'spec.json')
+    save_json(sp, spec)
+    try:
+        res = run_part(ctx, D, 'update', plan['from']['zip'], plan['from']['zip_sha256'], key, spec=sp)
+    finally:
+        if os.path.exists(signed):
+            os.remove(signed)
+    res.update({k: v for k, v in base.items() if k not in res}, test_mar_sha256=spec['test_mar_sha256'])
+    return res
+
+
+def update_passed(ctx, D, plan, res):
+    """The update part passed: updates are on for this release and every later one (OMB_UPDATES=off pauses them)."""
+    st = load_t(ctx.cfg)
+    u = st.setdefault('updates', {})
+    rec = {'at': time.time(), 'draft': D.draft, 'version': display_version(D), 'kind': D.rec.get('kind', 'release'),
+           'from': {k: plan['from'][k] for k in ('version', 'build_id', 'how')}, 'to_build_id': plan['to']['build_id'],
+           'records': res.get('records')}
+    if not u.get('proven'):
+        u['proven'] = rec
+        log(f'{D.v}: the signed update installed on the Mac: updates are on from now on')
+    u['last_pass'] = rec
+    save_t(ctx.cfg, st)
+    ctx.notify('update-passed', res.get('records') or D.path)
 
 
 # ---- phase: sign ----------------------------------------------------------------------------------------------------
@@ -847,31 +1161,28 @@ def tested_line(D):
         line += '; sound output played through the sandbox (the silent sound check)'
     else:
         line += '; the sound check was not needed (no sound-path change since the last build that passed it)'
+    u = parts.get('update', {})
+    if u.get('ok'):
+        line += (f'; {u.get("from_version", "the previous release")} updated itself to this release with its built-in '
+                 'updater, kept its bookmarks, saved logins and settings, and refused an update signed with another key')
+    elif u.get('outcome') == 'failed':
+        line += '; the update test did not pass, so this release is not offered to installed copies'
     return line + '.'
 
 
 def release_files(ctx, D):
     """The files a release carries: both packages and their checksums, the per-file checksums of each app, the update
-    file the browser asks for (update-<target>-<channel>.xml, when the updater is built), BUILDINFO.txt, and (unless OMB_PUBLISH_SOURCE=0) Mozilla's signed source tarball and its signature."""
+    file the browser asks for (update-<target>-<channel>.xml, when the updater is built) and the signed complete update
+    it offers (once updates are on), BUILDINFO.txt, and (unless OMB_PUBLISH_SOURCE=0) Mozilla's signed source tarball
+    and its signature."""
     d = D.draft
-    names = sorted(f for f in os.listdir(d) if f.endswith(('.zip', '.zip.sha256', '.app-files.sha256'))
+    names = sorted(f for f in os.listdir(d) if f.endswith(('.zip', '.zip.sha256', '.app-files.sha256', '.complete.mar'))
                    or (f.startswith('update-') and f.endswith('.xml')))
     names.append('BUILDINFO.txt')
     src = []
     if ctx.s.pub_source:
-        bi = read_buildinfo(d)
-        if not bi.get('source_sha256'):
-            raise TailFail('sign', 'BUILDINFO.txt names no source tarball and sha256', [os.path.join(d, 'BUILDINFO.txt')])
-        base = os.path.basename(bi['source_url'])
-        cands = []
-        run_dir = D.rec.get('run_dir')
-        if run_dir:
-            cands.append(os.path.join(run_dir, 'source', base))
-        cands.append(os.path.join(ctx.cfg.dl, bi['source_sha256'][:16] + '-' + base))
-        tar = next((c for c in cands if os.path.exists(c)), None)
-        if not tar or sha256_file(tar) != bi['source_sha256']:
-            raise TailFail('sign', f'Mozilla\'s source tarball {base} with sha256 {bi["source_sha256"][:16]}... is not '
-                           'in the run folder or the download cache', cands)
+        tar, _ = source_tarball(ctx, D)
+        base = os.path.basename(read_buildinfo(d)['source_url'])
         ascs = [os.path.join(os.path.dirname(tar), base + '.asc')] + \
             [os.path.join(ctx.cfg.dl, f) for f in sorted(os.listdir(ctx.cfg.dl)) if f.endswith('-' + base + '.asc')]
         asc = next((a for a in ascs if os.path.exists(a)), None)
@@ -879,6 +1190,85 @@ def release_files(ctx, D):
             raise TailFail('sign', f'Mozilla\'s signature {base}.asc is not in the run folder or the download cache', ascs)
         src = [(tar, base), (asc, base + '.asc')]
     return [(os.path.join(d, n), n) for n in names] + src
+
+
+def offer_refusal(ctx, D):
+    """Why this release does not offer itself to installed copies, or None when it does."""
+    st = load_t(ctx.cfg)
+    if ctx.s.updates == 'off':
+        return 'updates are paused'
+    if not st.get('updates', {}).get('proven'):
+        return 'not yet'
+    u = D.rec['phases'].get('mactest', {}).get('parts', {}).get('update', {})
+    if u.get('outcome') == 'failed':
+        return 'its update test did not pass'
+    return None
+
+
+def update_files(ctx, D):
+    """The update file the release carries (update-<target>-<channel>.xml, written empty by release.py's draft phase),
+    and, once updates are on, the signed complete update it offers. Returns what the sign phase records."""
+    d = D.draft
+    for f in os.listdir(d):   # a previous attempt's update, never carried over
+        if f.endswith('.complete.mar'):
+            os.remove(os.path.join(d, f))
+    xmls = sorted(f for f in os.listdir(d) if f.startswith('update-') and f.endswith('.xml'))
+    if not xmls:
+        return {'offered': False, 'why': 'the updater is not built into this release (no update file)'}
+    xml = os.path.join(d, xmls[0])
+    why = offer_refusal(ctx, D)
+    if why:
+        updates.empty_xml(xml + '.tmp', ctx.repo)
+        os.replace(xml + '.tmp', xml)
+        log(f'{D.v}: the update file offers nothing: {why}')
+        return {'offered': False, 'why': why, 'xml': xmls[0]}
+    s = ctx.s
+    if not s.mar_key_cmd:
+        raise TailFail('tool', 'updates are on but OMB_MAR_PRIMARY_KEY_CMD is not set: no key to sign the update with')
+    try:
+        base = updates.release_base(s.update_url)
+        t = mar_tools(ctx, D)
+        certs = our_certs(ctx, D)
+        pkg = updates.oldest_package(d)
+        info = updates.app_info(os.path.join(d, pkg))
+        channel = s.mar_channel or (info['channels'][:1] or [''])[0]
+        if channel not in info['channels']:
+            raise updates.UpdateError(f'the channel {channel!r} is not one the app accepts ({info["channels"]})')
+        unsigned = release_mar_unsigned(ctx, D, t, info, channel)
+        name = release_mar_name(ctx, D)
+        signed = os.path.join(d, name)
+        updates.sign(t, unsigned, signed, s.mar_key_cmd, [certs['primary']])
+        ok, vout = updates.verify(t, signed, [certs['primary']])
+        if not ok or updates.product_info(t, signed) != (channel, info['version']):
+            os.remove(signed)
+            raise updates.UpdateError('the signed update does not verify against our primary certificate, or names '
+                                      'another channel or version', [unsigned], vout)
+        tag = f'v{display_version(D)}'
+        updates.update_xml(xml + '.tmp', signed, f'{base}/download/{tag}/{name}', info['version'], display_version(D),
+                           info['build_id'], f'{base}/tag/{tag}', repo=ctx.repo)
+        os.replace(xml + '.tmp', xml)
+    except updates.UpdateError as e:
+        raise TailFail('sign', f'making or signing the update failed: {e.what}', e.evidence, e.detail)
+    except (subprocess.SubprocessError, OSError) as e:
+        raise TailFail('sign', f'making or signing the update failed: {e}')
+    rec = {'offered': True, 'mar': name, 'sha256': sha256_file(signed), 'size': os.path.getsize(signed),
+           'package': pkg, 'build_id': info['build_id'], 'app_version': info['version'], 'channel': channel,
+           'xml': xmls[0], 'url': f'{base}/download/{tag}/{name}', 'verified': vout.splitlines()[-1]}
+    log(f'{D.v}: signed update {name} ({rec["size"]:,} bytes, from {pkg}) offered by {xmls[0]}')
+    return rec
+
+
+def update_line(ctx, D, upd):
+    """The "Updates:" line of NOTES.md."""
+    if upd.get('offered'):
+        return (f'Updates: installed copies update themselves to this release ({upd["mar"]}, made from {upd["package"]}, '
+                'signed with our update key; docs/UPDATES.md).')
+    if upd.get('why') == 'not yet':
+        return ('Updates: the built-in updater is switched on once a signed update has installed on a real OS X 10.10 '
+                'Mac (docs/UPDATES.md); until then, download each release from this page.')
+    if upd.get('xml'):
+        return f'Updates: installed copies are not offered this release ({upd["why"]}); download it from this page.'
+    return ''
 
 
 def ph_sign(ctx, D):
@@ -905,6 +1295,11 @@ def ph_sign(ctx, D):
     if not re.search(r'^Tested on a real Mac:.*$', text, re.M):
         raise TailFail('sign', 'NOTES.md has no "Tested on a real Mac:" line to fill', [notes])
     text = re.sub(r'^Tested on a real Mac:.*$', lambda m: line, text, count=1, flags=re.M)
+    upd = update_files(ctx, D)
+    uline = update_line(ctx, D, upd)
+    text = re.sub(r'^Updates: .*\n?', '', text, flags=re.M)
+    if uline:
+        text = re.sub(r'^(Tested on a real Mac:.*)$', lambda m: m.group(1) + '\n\n' + uline, text, count=1, flags=re.M)
     pub_key = [l for l in open(pubp).read().splitlines() if l.strip()][-1]
     if pub_key not in text:   # docs/VERIFY.md: the key is printed in the notes of every release
         text = text.rstrip('\n') + ('\n\nSigned: SHA256SUMS.minisig, with the minisign key ' + pub_key + ' (key id ' +
@@ -950,7 +1345,8 @@ def ph_sign(ctx, D):
     os.replace(os.path.join(D.draft, 'SHA256SUMS.tmp'), os.path.join(D.draft, 'SHA256SUMS'))
     D.rec['phases']['sign'] = {'ok': True, 'at': time.time(), 'trusted_comment': got,
                                'key_id': minisign.key_id_hex(minisign.parse_public(pub)[0]),
-                               'files': [n for _, n in files], 'sums_sha256': hashlib.sha256(sums.encode()).hexdigest()}
+                               'files': [n for _, n in files], 'sums_sha256': hashlib.sha256(sums.encode()).hexdigest(),
+                               'update': upd}
     D.save()
     D.status('TESTED ON A REAL MAC AND SIGNED')
     log(f'{D.v}: signed: {len(files)} files, key {D.rec["phases"]["sign"]["key_id"]}, "{got}"')
@@ -1052,6 +1448,29 @@ def publish_plan(ctx, D, tag, title, files, commit, target):
     return '\n'.join(lines)
 
 
+def publish_gate(ctx, D, commit):
+    """OMB_PUBLISH_GATE <commit>: a check of everything the push makes public (the commit's tree and its history).
+    Nothing is pushed unless it exits 0."""
+    gate = ctx.s.publish_gate
+    if not gate:
+        return
+    gl = D.p('publish-gate.log')
+    t0 = time.time()
+    try:
+        r = subprocess.run(f'{gate} {shlex.quote(commit)}', shell=True, capture_output=True, text=True, timeout=3 * 3600)
+        rc, out = r.returncode, r.stdout + r.stderr
+    except subprocess.TimeoutExpired as e:
+        rc, out = 'timeout', f'{e}'
+    open(gl, 'w').write(f'$ {gate} {commit}\n{out}\nexit {rc} after {time.time() - t0:.0f} s\n')
+    if rc != 0:
+        raise TailFail('publish', f'the publish gate (OMB_PUBLISH_GATE) refused commit {commit[:12]} (exit {rc}); nothing '
+                       'was pushed or published', [gl], out[-3000:])
+    D.rec['phases'].setdefault('publish', {})['gate'] = {'ok': True, 'at': time.time(), 'secs': round(time.time() - t0),
+                                                         'log': gl}
+    D.save()
+    log(f'{D.v}: the publish gate passed commit {commit[:12]} in {time.time() - t0:.0f} s')
+
+
 def ph_publish(ctx, D):
     sg = D.rec['phases'].get('sign', {})
     if not sg.get('ok'):
@@ -1103,6 +1522,7 @@ def ph_publish(ctx, D):
                        'rewritten after the build?); build the release again from the current history')
     remote = target.ensure_git() if target.kind == 'dir' and ctx.s.pub_git == 'scratch' else ctx.s.pub_git
     lp = D.p('publish.log')
+    publish_gate(ctx, D, commit)
 
     def g(args, what):
         r = git(['-C', ctx.repo] + args, timeout=3600)
@@ -1142,12 +1562,17 @@ def ph_publish(ctx, D):
         g(['push', m, f'{commit}:refs/heads/main'], f'pushing to the mirror {m}')
         g(['push', m, f'{commit}:refs/tags/{tag}'], f'pushing the tag to the mirror {m}')
     D.rec['phases']['publish'] = {'ok': True, 'at': time.time(), 'tag': tag, 'target': target.describe(),
-                                  'commit': commit, 'mirrors': ctx.s.mirrors}
+                                  'commit': commit, 'mirrors': ctx.s.mirrors,
+                                  'gate': D.rec['phases'].get('publish', {}).get('gate')}
     D.rec['result'] = 'published'
     D.save()
     D.status(f'PUBLISHED as {tag} on {target.describe()}')
     st = load_t(ctx.cfg)
-    st.setdefault('published', {})[D.v] = {'tag': tag, 'at': time.time(), 'target': target.describe(), 'commit': commit}
+    main = D.main_zip()
+    st.setdefault('published', {})[D.v] = {'tag': tag, 'at': time.time(), 'target': target.describe(), 'commit': commit,
+                                           'draft': D.draft, 'zip': os.path.join(rd, main),
+                                           'zip_sha256': open(os.path.join(D.draft, main + '.sha256')).read().split()[0],
+                                           'update': sg.get('update', {})}
     save_t(ctx.cfg, st)
     log(f'{D.v}: published as {tag} on {target.describe()}; read back and verified')
     ctx.notify('published', D.path)
@@ -1241,6 +1666,11 @@ def run_tail(cfg, version=None, only=None, force_now=False, retry=False):
 
 
 def _run_tail(ctx, cfg, version, only, force_now, retry):
+    try:
+        for p in updates.sweep_stale_keys():
+            log(f'removed a key database a killed signing step left in memory: {p}')
+    except OSError:
+        pass
     for _ in range(3):   # a newer build queued at the slot (OMB_TAIL_BEFORE) starts the pass again
         rc = _tail_pass(ctx, cfg, version, only, force_now, retry)
         if rc != 'repick':
@@ -1302,7 +1732,81 @@ def _tail_pass(ctx, cfg, version, only, force_now, retry):
             except TailFail as f:
                 rc = D.fail(ph, f)
                 break
+    if not version and not only:
+        got = proof_pass(ctx, cfg, force_now, retry)
+        if got == 'repick':
+            return 'repick'
+        rc = rc or got
     return rc
+
+
+def register_update_proof(cfg, src):
+    """release.py tail --update-proof DRAFT: a build only for the update part (docs/UPDATES.md: a rebuild of a
+    published commit with a newer build id), linked into <home>/proof/. It runs on a night when no queued draft needs
+    the Mac, until it passes or fails once; it is never signed or published."""
+    src = os.path.abspath(src)
+    bi = read_buildinfo(src)
+    v = bi.get('version')
+    if not v:
+        raise ValueError(f'cannot tell the version of {src} (BUILDINFO.txt)')
+    dst = os.path.join(cfg.home, 'proof', os.path.basename(src.rstrip('/')))
+    if os.path.abspath(dst) != src:
+        shutil.rmtree(dst, ignore_errors=True)
+        os.makedirs(dst)
+        for f in sorted(os.listdir(src)):
+            sp = os.path.join(src, f)
+            if os.path.isfile(sp) and (f.endswith(('.zip', '.sha256')) or f in ('BUILDINFO.txt',)):
+                (link_or_copy if os.path.getsize(sp) > 1 << 20 else shutil.copy2)(sp, os.path.join(dst, f))
+        open(os.path.join(dst, 'ORIGIN.txt'), 'w').write(
+            f'Linked from {src} on {dt.datetime.now(dt.timezone.utc):%Y-%m-%d %H:%M UTC} for the update test only '
+            '(release/release.py tail --update-proof). Never signed or published.\n')
+    st = load_t(cfg)
+    st['update_proof'] = {'draft': dst, 'version': v, 'added': time.time(), 'source': src}
+    save_t(cfg, st)
+    D = Draft(Ctx(cfg), 'update-proof')
+    D.rec = {'version': 'update-proof', 'kind': 'update-proof', 'display_version': v, 'draft': dst, 'phases': {},
+             'result': 'queued for the update test on the Mac', 'ident': draft_ident(dst)}
+    D.save()
+    return D
+
+
+def proof_pass(ctx, cfg, force_now, retry):
+    """The update-proof build's one part, on a night when no queued draft still needs the Mac."""
+    st = load_t(cfg)
+    pr = st.get('update_proof')
+    if not pr:
+        return 0
+    D = Draft(ctx, 'update-proof')
+    if D.rec.get('draft') != pr['draft'] or D.rec.get('ident') != draft_ident(pr['draft']):
+        return 0   # registered by hand and changed since: register it again
+    mt = D.rec.get('phases', {}).get('mactest', {})
+    if (mt.get('ok') or D.rec.get('result', '').startswith('failed')) and not retry:
+        return 0
+    if st.get('updates', {}).get('proven') and not mt.get('ok'):
+        D.rec['result'] = f'not needed: updates were switched on by {st["updates"]["proven"].get("version")}'
+        D.save()
+        return 0
+    for v in st.get('tail', {}):
+        X = Draft(ctx, v)
+        r = X.rec.get('result', '')
+        if not X.rec.get('phases', {}).get('mactest', {}).get('ok') and not r.startswith(('failed', 'superseded', 'published')):
+            log(f'update-proof: waits while {v} still needs its Mac test')
+            if ctx.s.update_test != 'never' and not D.rec.get('phases', {}).get('mactest', {}).get('update_prep'):
+                D.rec['phases'].setdefault('mactest', {})
+                plan = update_plan(ctx, D)   # meanwhile, make its test updates (no Mac involved)
+                if plan:
+                    try:
+                        prepare_update(ctx, D, plan)
+                    except (updates.UpdateError, TailFail, OSError, subprocess.SubprocessError) as e:
+                        log(f'update-proof: its test update could not be made yet: {getattr(e, "what", None) or e}')
+                D.save()
+            return 0
+    ctx.cur = 'update-proof'
+    try:
+        got = ph_mactest(ctx, D, force_now=force_now, retry=retry)
+    except TailFail as f:
+        return D.fail('mactest', f)
+    return 'repick' if got == 'repick' else 0
 
 
 def _night_phrase(D, ev, path):
@@ -1323,8 +1827,16 @@ def _night_phrase(D, ev, path):
                 break
             streak += 1
         return f'{streak} nights in a row without a result on the Mac (stalled)'
+    if ev == 'update-passed':
+        u = m.get('parts', {}).get('update', {})
+        return f'update test passed on the Mac ({u.get("from_version")} updated itself to this build): updates are on'
+    if ev == 'update-failed':
+        u = m.get('parts', {}).get('update', {})
+        what = 'updates stay off' if D.rec.get('kind') == 'update-proof' else 'this release offers nothing to installed copies'
+        return f'update test FAILED: {" ".join(str(u.get("why", "")).split())[:240]}; {what} ({path})'
     if ev == 'signed':
-        return 'signed'
+        u = D.rec.get('phases', {}).get('sign', {}).get('update', {})
+        return 'signed' + ('; its update is offered to installed copies' if u.get('offered') else '')
     if ev == 'publish-held':
         return 'publishing is off, so nothing went out (PUBLISH-PLAN.md says what would have)'
     if ev == 'published':
@@ -1404,6 +1916,22 @@ def list_text(cfg):
         for p in ('sign', 'publish'):
             r = ph.get(p, {})
             out.append(f'  {p}: {"done" if r.get("ok") else "held (publishing is off)" if r.get("held") else "not yet"}')
+    pr = st.get('update_proof')
+    if pr:
+        P = Draft(ctx, 'update-proof')
+        u = P.rec.get('phases', {}).get('mactest', {}).get('parts', {}).get('update', {})
+        out.append(f'update-proof ({pr.get("version")}): {P.rec.get("result", "?")}; draft {pr.get("draft")}'
+                   + (f'; last outcome {u.get("outcome")}' if u else ''))
+    up = st.get('updates', {})
+    s = Settings(cfg.home)
+    if s.updates == 'off':
+        out.append('updates: paused (OMB_UPDATES=off): every release offers nothing')
+    elif up.get('proven'):
+        p = up['proven']
+        out.append(f'updates: on since {dt.datetime.fromtimestamp(p["at"], dt.timezone.utc):%Y-%m-%d %H:%M}Z, when '
+                   f'{p.get("from", {}).get("version")} updated to {p.get("version")} (build {p.get("to_build_id")}) on the Mac')
+    else:
+        out.append('updates: not on yet (no update test has passed on the Mac); releases offer nothing')
     mac = st.get('mac', {})
     for k in ('last_tested', 'last_sound'):
         if mac.get(k):
@@ -1428,6 +1956,10 @@ def cmd_tail(a, cfg):
     if a.add:
         D = add_external(cfg, a.add, a.version, a.run)
         print(f'queued {D.v}: {D.draft}')
+        return 0
+    if getattr(a, 'update_proof', None):
+        D = register_update_proof(cfg, a.update_proof)
+        print(f'queued for the update test only: {D.draft}')
         return 0
     if a.list:
         print(list_text(cfg)); return 0

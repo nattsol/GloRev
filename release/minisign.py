@@ -139,7 +139,10 @@ def verify(pub_text, data, sig_text):
 
 def secret_from_cmd(cmd):
     """Run cmd (a shell command line) and read a secret key from its standard output, in memory only."""
-    r = subprocess.run(cmd, shell=True, capture_output=True, timeout=120)
+    try:   # a secret store's command line tool can take minutes on a busy machine
+        r = subprocess.run(cmd, shell=True, capture_output=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        raise KeyError_('the key command did not answer within 900 s')
     if r.returncode or not r.stdout.strip():
         raise KeyError_(f'the key command exited {r.returncode} with {len(r.stdout)} bytes of output: '
                         f'{r.stderr.decode(errors="replace")[-400:]}')

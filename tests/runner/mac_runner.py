@@ -40,6 +40,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SMOKE = os.path.join(os.path.dirname(HERE), "smoke", "smoke.py")
+UPDATE_TEST = os.path.join(os.path.dirname(HERE), "update", "update_test.py")
 LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework"
               "/Support/lsregister")
 
@@ -366,6 +367,9 @@ def main():
     ap.add_argument("--sandbox-logging", action="store_true",
                     help="start the browser with MOZ_SANDBOX_LOGGING=1 and collect the sandbox's denials afterwards "
                          "(tests/sandbox/denials.sh)")
+    ap.add_argument("--update-test", metavar="SPEC",
+                    help="run the signed-update test (tests/update/update_test.py) with this spec instead of the smoke "
+                         "suite: the app installed here is the earlier build, which updates itself to the spec's build")
     ap.add_argument("--stop-if-active", type=int, default=20,
                     help="stop the run when the Mac wakes fully with its idle time below this many seconds; 0 never")
     mode = ap.add_mutually_exclusive_group()
@@ -516,21 +520,28 @@ def main():
         if "Audio" not in (k.get("caps") or ""):
             step("note", why="audio hardware did not come up within 30 s")
 
-    # 4. the smoke suite, from here, over ssh
-    smoke_cmd = [sys.executable, SMOKE, "--ssh", args.host, "--app", info["app"], "--workdir", run_dir + "/smoke",
-                 "--json", os.path.join(args.out, "smoke.json"), "--nice", str(args.nice)]
-    if args.label:
-        smoke_cmd += ["--label", args.label]
-    if args.windowed:
-        smoke_cmd.append("--windowed")
-    if args.sandbox_logging:
-        smoke_cmd += ["--env", "MOZ_SANDBOX_LOGGING=1"]
-    if args.fake_home:
-        smoke_cmd += ["--env", "CFFIXED_USER_HOME=%s/home" % run_dir]
-    if not (args.allow_inprocess or args.fake_home):
-        # without the decoy home, a failing sandbox would let the in-process test open files in the Mac's home folder
-        smoke_cmd += ["--skip", "sandbox-inprocess"]
-    smoke_cmd += shlex.split(args.smoke_args)
+    # 4. the smoke suite (or, with --update-test, the signed-update test), from here, over ssh
+    if args.update_test:
+        smoke_cmd = [sys.executable, UPDATE_TEST, "--ssh", args.host, "--app", info["app"], "--workdir",
+                     run_dir + "/update", "--spec", args.update_test, "--json", os.path.join(args.out, "update.json"),
+                     "--nice", str(args.nice)]
+        if args.fake_home:
+            smoke_cmd += ["--env", "CFFIXED_USER_HOME=%s/home" % run_dir]
+    else:
+        smoke_cmd = [sys.executable, SMOKE, "--ssh", args.host, "--app", info["app"], "--workdir", run_dir + "/smoke",
+                     "--json", os.path.join(args.out, "smoke.json"), "--nice", str(args.nice)]
+        if args.label:
+            smoke_cmd += ["--label", args.label]
+        if args.windowed:
+            smoke_cmd.append("--windowed")
+        if args.sandbox_logging:
+            smoke_cmd += ["--env", "MOZ_SANDBOX_LOGGING=1"]
+        if args.fake_home:
+            smoke_cmd += ["--env", "CFFIXED_USER_HOME=%s/home" % run_dir]
+        if not (args.allow_inprocess or args.fake_home):
+            # without the decoy home, a failing sandbox would let the in-process test open files in the Mac's home folder
+            smoke_cmd += ["--skip", "sandbox-inprocess"]
+        smoke_cmd += shlex.split(args.smoke_args)
     if dry:
         print("\n--- here ---\n" + " ".join(q(c) for c in smoke_cmd))
         print("\n--- which starts, on the Mac, after writing the test prefs to %s/smoke/profile/user.js ---" % run_dir)
@@ -556,7 +567,7 @@ def main():
                     mac.sh(STOP.replace("__RUN__", run_dir))
                     break
         smoke_rc = proc.wait()
-    step("smoke", rc=smoke_rc, stopped_because_the_mac_woke=stopped_by_wake)
+    step("smoke", rc=smoke_rc, stopped_because_the_mac_woke=stopped_by_wake, suite="update" if args.update_test else "smoke")
 
     if args.sandbox_logging:
         with open(os.path.join(os.path.dirname(HERE), "sandbox", "denials.sh")) as f:
@@ -670,7 +681,7 @@ def main():
     if dry:
         print("\nPlan only. Nothing was run. Add --go to run it.")
         finish(0)
-    print("\nsmoke: %s   traces: %s" % ("PASS" if smoke_rc == 0 else "FAIL (rc %s)" % smoke_rc,
+    print("\n%s: %s   traces: %s" % ("update" if args.update_test else "smoke", "PASS" if smoke_rc == 0 else "FAIL (rc %s)" % smoke_rc,
                                        "none left" if clean else "SEE %s/mac-run.json" % args.out))
     finish(0 if (smoke_rc == 0 and clean) else 1)
 

@@ -2,12 +2,13 @@
 """Turn a new Mozilla Firefox ESR point release into a checked, packaged release draft, with no hands.
 
     release/release.py run VERSION [--prev VERSION | --prev-lock FILE] [--commit] [--fresh] [--until PHASE]
+                               [--build-date YYYYMMDDHHMMSS]   (a rebuild of the same version with a newer build id)
     release/release.py watch [--dry-run] [--retry] [--commit]
     release/release.py lock VERSION --prev-lock FILE --out FILE       (the lock phase on its own)
     release/release.py notes VERSION --draft DIR [--since VERSION]     (write or refresh NOTES.md in a draft)
     release/release.py status
     release/release.py tip                                             (rehearse onto Mozilla's live ESR branch)
-    release/release.py tail [--version V] [--add DRAFT] [--list] [--slot] [--only PHASE] [--now] [--retry]
+    release/release.py tail [--version V] [--add DRAFT] [--update-proof DRAFT] [--list] [--slot] [--only PHASE] [--now] [--retry]
                                                                        (the release tail: release/tail.py)
 
 "run" does, in order (each phase is timed; a finished phase is not redone unless --fresh):
@@ -30,8 +31,10 @@
 
 "tail" (release/tail.py, run nightly by a timer) takes each queued draft the rest of the way, unattended:
 mactest (overnight, the smoke suite on a real old Mac while it is asleep, plus a silent sound check when
-the sound-output code changed), sign (SHA256SUMS and its minisign signature, the key held in memory only), and
-publish (switched off until OMB_PUBLISH=1: until then it writes PUBLISH-PLAN.md and stops).
+the sound-output code changed, and the update test from the newest published release), sign (the signed complete
+update once updates are on, SHA256SUMS and its minisign signature, the keys held in memory only), and publish
+(switched off until OMB_PUBLISH=1: until then it writes PUBLISH-PLAN.md and stops; OMB_PUBLISH_GATE checks the commit
+before anything is pushed).
 
 "watch" reads product-details.mozilla.org, and when a newer point release of the ESR line this repository builds
 is out (and its source is published), runs "run" for it. It also notices a newer ESR line (the yearly move). When
@@ -247,7 +250,10 @@ class Config:
         p = os.path.join(d, 'safebrowsing.key')
         if not os.path.exists(p):
             os.makedirs(d, mode=0o700, exist_ok=True)
-            r = subprocess.run(self.sb_key_cmd, shell=True, capture_output=True, text=True, timeout=120)
+            try:   # a secret store's command line tool can take minutes on a busy machine
+                r = subprocess.run(self.sb_key_cmd, shell=True, capture_output=True, text=True, timeout=900)
+            except subprocess.TimeoutExpired:
+                raise Fail('tool', 'OMB_SAFEBROWSING_KEY_CMD did not answer within 900 s', [])
             key = r.stdout.strip()
             if r.returncode or not re.fullmatch(r'[A-Za-z0-9_-]{20,}', key):
                 raise Fail('tool', f'OMB_SAFEBROWSING_KEY_CMD gave no usable key (exit {r.returncode}); the release build '
@@ -293,7 +299,7 @@ def notify(cfg, event, path):
 class Run:
     """One release run: runs/<version>/ holds its state, logs, work folders and, on failure, FAILED.md."""
 
-    def __init__(self, cfg, version, prev=None, prev_lock=None, commit=False):
+    def __init__(self, cfg, version, prev=None, prev_lock=None, commit=False, build_date=None):
         self.cfg, self.v = cfg, version
         self.dir = os.path.join(cfg.home, 'runs', version)
         self.logs = os.path.join(self.dir, 'logs')
@@ -307,6 +313,8 @@ class Run:
         if prev_lock:
             self.meta['prev_lock'] = os.path.abspath(prev_lock)
         self.meta['commit_lock'] = commit
+        if build_date:
+            self.meta['build_date'] = build_date
         self.save()
 
     # Everything a run makes from the repository and Mozilla's source; build/ holds build.sh's own step markers
@@ -762,6 +770,22 @@ class Run:
             self.meta['lock_note'] = f'committed as {self.meta["commit"][:12]}'
         else:
             self.meta['lock_note'] = 'written by this run, not committed (--commit not given)'
+        bd = self.meta.get('build_date')
+        if bd:
+            # A rebuild of the same version (docs/UPDATES.md, "Rollback and pausing"): the lock's BUILD_DATE, which
+            # becomes the app's BuildID, is raised for this build only, so installed copies are offered it. The
+            # committed lock is not changed; BUILDINFO.txt names the lock this build used.
+            m = re.search(r'^set BUILD_DATE (\d{14})$', text, re.M)
+            if not m:
+                raise Fail('lock', f'the lock for {self.v} has no "set BUILD_DATE" line to raise', [out])
+            if bd <= m.group(1):
+                raise Fail('lock', f'--build-date {bd} is not later than the lock\'s BUILD_DATE {m.group(1)}: the '
+                           'browser offers a rebuild only when its build id differs, and ours only rise')
+            text = text[:m.start(1)] + bd + text[m.end(1):]
+            out = os.path.join(ld, f'{self.v}.build-date-{bd}.lock')
+            open(out, 'w').write(text)
+            self.meta['lock_note'] = (self.meta.get('lock_note', '') + f'; BUILD_DATE raised from {m.group(1)} to {bd} '
+                                      'for this build (--build-date)').lstrip('; ')
         shutil.copy2(out, os.path.join(snap, 'build', 'locks', f'{self.v}.lock'))
         self.meta['lock_sha256'] = sha256_file(out)
         self.meta['lock_changes'] = changes
@@ -772,6 +796,9 @@ class Run:
         commit = self.meta['commit']
         if self.meta.get('lock_note', '').startswith('written by this run'):
             commit += f' + build/locks/{self.v}.lock written by release/release.py (sha256 {self.meta["lock_sha256"]})'
+        elif self.meta.get('build_date'):
+            commit += (f' + build/locks/{self.v}.lock with BUILD_DATE {self.meta["build_date"]} (release/release.py run '
+                       f'--build-date; sha256 {self.meta["lock_sha256"]})')
         e.update(OMB_WORK=self.p('build'), OMB_DL=self.cfg.dl, OMB_OS_EXPORTS=self.cfg.os_exports,
                  OMB_CHECK_OS=' '.join(self.cfg.check_os), OMB_REPO_COMMIT=commit, OMB_UPDATER=self.cfg.updater,
                  OMB_MAR_CHANNEL_ID=self.cfg.mar_channel, OMB_UPDATE_URL=self.cfg.update_url)
@@ -1077,7 +1104,10 @@ class Run:
             '2. sign: SHA256SUMS over every release file, signed (SHA256SUMS.minisig, keys/minisign.pub).',
             '3. publish: the release on GitHub with NOTES.md as its text, once publishing is switched on (OMB_PUBLISH=1); '
             'until then PUBLISH-PLAN.md says what would go out.',
-            '4. The updater: ' + ('on; update files are not made by the tail yet.' if self.cfg.updater == '1' else
+            '4. The updater: ' + ('built in. The night test also updates the newest published release to this '
+                                  'build on the Mac; the sign phase then makes, signs and offers this release\'s '
+                                  'complete update once updates are on (docs/UPDATES.md, section 4a), and otherwise '
+                                  'keeps the update file empty.' if self.cfg.updater == '1' else
                                   'OFF in this build, so there are no update files.'),
             '', 'A failure stops the tail with FAILED.md in its record folder and wakes '
             'whoever is set up to fix it (OMB_NOTIFY, event failed).',
@@ -1106,8 +1136,15 @@ def cmd_run(a, cfg):
     except BlockingIOError:
         log(f'another release run holds {cfg.home}/pipeline.lock')
         return EXIT['busy']
-    r = Run(cfg, a.version, prev=a.prev, prev_lock=a.prev_lock, commit=a.commit)
+    bd = getattr(a, 'build_date', None)
+    if bd and not re.fullmatch(r'\d{14}', bd):
+        raise ValueError('--build-date takes 14 digits, YYYYMMDDHHMMSS (UTC)')
+    rj = os.path.join(cfg.home, 'runs', a.version, 'run.json')
+    old_bd = json.load(open(rj)).get('build_date') if os.path.exists(rj) else None
+    r = Run(cfg, a.version, prev=a.prev, prev_lock=a.prev_lock, commit=a.commit, build_date=bd)
     moved = r.repo_moved()
+    if bd and old_bd and bd != old_bd and not a.fresh:
+        r.start_over(f'--build-date changed from {old_bd} to {bd}')
     if a.fresh:
         r.start_over('--fresh')
     elif moved:   # a fix committed after a failure: the build must come from the commit it names
@@ -1339,6 +1376,9 @@ def main():
     p.add_argument('--fresh', action='store_true'); p.add_argument('--until', choices=PHASES)
     p.add_argument('--only', help='comma-separated phases to (re)run, for testing')
     p.add_argument('--keep-src', action='store_true')
+    p.add_argument('--build-date', metavar='YYYYMMDDHHMMSS',
+                   help='rebuild this version with a later build id than its lock gives (the committed lock is not '
+                        'changed): an update that installed copies of the same version are offered')
     p = sub.add_parser('watch')
     p.add_argument('--dry-run', action='store_true'); p.add_argument('--retry', action='store_true')
     p.add_argument('--commit', action='store_true')
@@ -1353,6 +1393,8 @@ def main():
     p.add_argument('--list', action='store_true'); p.add_argument('--slot', action='store_true')
     p.add_argument('--only', metavar='PHASE'); p.add_argument('--now', action='store_true')
     p.add_argument('--retry', action='store_true')
+    p.add_argument('--update-proof', metavar='DRAFT', help='queue a build only for the update test on the Mac (never '
+                   'signed or published): a rebuild with a newer build id (run --build-date)')
     a = ap.parse_args()
     cfg = Config()
     os.makedirs(cfg.home, exist_ok=True)

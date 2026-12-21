@@ -13,12 +13,12 @@ behaviours are Mozilla's code and wording; we change only where updates come fro
 | Updater built into the app, trusting only our two signing certificates | Yes | Every copy downloaded before the updater exists would need a manual reinstall to join. Shipping it in release 1 avoids that. |
 | Update address pointing at our releases | Yes | |
 | Signing keys made and stored (section 5) | Yes (made before the first published build) | The certificates are compiled into the app |
-| A signed update offered to users | No, until one signed update has installed on a real OS X 10.10 machine | The updater is Mozilla's code with compatibility edits for old macOS that nobody has yet run on 10.10 |
+| A signed update offered to users | Not at first: switched on by the release pipeline itself once a signed update has installed on a real OS X 10.10 Mac (section 4a) | The updater is Mozilla's code with compatibility edits for old macOS that had never run on 10.10 |
 
 Until then each release carries an update file that offers nothing (`update/make-update-xml.py --empty`, written into
-every release draft by `release/release.py`), so the browser checks, finds nothing, and changes nothing. The file has
-to be there: if the address answers with an error, Firefox counts failed checks and after 10 in a row shows its
-"couldn't update" notice.
+every release draft by `release/release.py` and kept by `release/tail.py`), so the browser checks, finds nothing, and
+changes nothing. The file has to be there: if the address answers with an error, Firefox counts failed checks and
+after 10 in a row shows its "couldn't update" notice.
 
 ## 2. How the pieces fit
 
@@ -45,8 +45,8 @@ to be there: if the address answers with an error, Firefox counts failed checks 
 | File | Made by |
 |:--|:--|
 | The app as a zip, for new installs | recipe |
-| `<name>-<version>.complete.mar`, the signed update file | Mozilla's `tools/update-packaging/make_full_update.sh`, then `update/sign-mar.sh` |
-| `update-Darwin_x86_64-gcc3-esr.xml`, offering that MAR (or nothing, `--empty`, as every release does until updates are switched on) | `update/make-update-xml.py` |
+| `<name>-<version>.complete.mar`, the signed update file | The release tail's sign phase (`release/tail.py`, `release/updates.py`): Mozilla's `tools/update-packaging/make_full_update.sh` over the OS X 10.9 package (section 3), then `update/sign-mar.sh` with the primary key, checked against our certificate, its file list, channel and version |
+| `update-Darwin_x86_64-gcc3-esr.xml`, offering that MAR (or nothing, `--empty`, until updates are switched on, and for a release whose own update test did not pass) | `update/make-update-xml.py`, from the same phase |
 
 GitHub's address `releases/latest/download/<file>` always redirects to the file in the newest full release ("The
 latest release is the most recent non-prerelease, non-draft release, sorted by the created_at attribute.", GitHub
@@ -54,6 +54,9 @@ REST API docs, read 2026-12-17). Publishing a release therefore publishes its up
 A browser ignores an offer of the version and build it already runs, so one file serves every older install.
 
 ## 3. Release steps (after the recipe has built and checked the app)
+
+The release tail does these steps by itself for every release that passed its test on a real Mac, once updates are
+switched on (`release/tail.py`, phase sign; `release/updates.py`). By hand, they are:
 
 ```sh
 # once per machine that signs: Mozilla's MAR tool with signing, from the same source tree
@@ -75,10 +78,20 @@ rm -rf "$keydb"
 ```
 
 A complete update replaces the whole app, so it works from any older version. Mozilla's smaller partial updates are
-optional and can come later. One update address serves both packages, and they differ in three files (the
-legacy-support library and the two helper programs, each built for its package's oldest macOS; the file lists are the
-same). Before the first update is offered, either prove that the OS X 10.9 package runs on 10.10 to 10.14 and make the
-update from it, or first ship a release whose update address tells 10.9 apart (section 7).
+optional and can come later.
+
+**Which package the update is made from: the OS X 10.9 package.** One update address serves both packages, and nothing
+tells them apart: the address compiled into every release has no OS version in it (`%BUILD_TARGET%` and `%CHANNEL%`
+only), and the browser has no OS-version test of its own for an offered update (`toolkit/mozapps/update/
+UpdateService.sys.mjs` reads only an `unsupported` flag a server would set). So the one update must run on every Mac
+that asks, from OS X 10.9 on. The two packages differ in one file of 85, `Contents/MacOS/libMacportsLegacySystem.B.dylib`
+(their `.app-files.sha256` lists): the 10.9 build of that library also carries `openat`, `fstatat`, `unlinkat`,
+`fdopendir` and `CCRandomGenerateBytes`, which 10.9 lacks (docs/PROVENANCE.md, legacy-support). An update made from
+the 10.10 package would leave a 10.9 Mac with a browser that cannot load those functions. The 10.9 package passes the
+static loader check on 10.10 to 10.14 (BUILDINFO.txt, "static check, 10.9 package"), and on those systems it uses the
+library's versions of those five functions instead of the system's. Installs of the 10.10 package therefore become the
+10.9 package at their first update; the update test on the 10.10 Mac (section 4a) installs the 10.10 package and
+updates it to the 10.9 package's update, so that change is what gets tested.
 
 ## 4. What the updater needs on OS X 10.10
 
@@ -104,6 +117,42 @@ update from it, or first ship a release whose update address tells 10.9 apart (s
   which this unsigned app cannot do; the user then gets the "download the new version" notice instead.
 - The updater removes the quarantine flag from the updated app, so Gatekeeper does not ask again after an update.
 
+## 4a. Switching updates on: the update test on a real Mac
+
+Updates are switched on by a test, not by hand. The release tail (`release/tail.py`) runs it in the night slot on a
+2010 iMac on OS X 10.10.5, under the same rules as the smoke suite (`tests/runner/mac_runner.py`: only while the Mac
+is asleep, the test copy under its own bundle id and a decoy home folder, everything in `/tmp`, and afterwards the
+proof that the Mac is as it was), with the test itself in `tests/update/update_test.py`:
+
+1. The earlier build (the newest published release) is installed from its 10.10 package.
+2. The new build's complete update, made from its 10.9 package under the test copy's bundle id and signed with the
+   primary key just before the test, is served from this machine to the Mac's own `127.0.0.1` (through ssh), laid out
+   like GitHub's releases (`releases/latest/download/...` answers with a redirect; downloads honour Range requests).
+3. A copy of the app, its policy `AppUpdateURL` pointing at an update signed with a throwaway key, finds and downloads
+   it; the updater refuses it (`failed: 19`, CERT_VERIFY_ERROR); the copy's files are unchanged and it starts again as
+   the same build.
+4. The app, with a profile holding a bookmark, a saved login and a setting, finds, downloads, checks and stages the
+   real update; it quits, and its updater switches the staged copy in exactly as the browser's next start does
+   (`toolkit/xre/nsUpdateDriver.cpp`, ApplyUpdate); started again it is the new build (version and build id), the
+   profile's data is there, its update history says "succeeded", and a page loads.
+
+The relaunch that follows the switch for users is left out of the test on purpose: on OS X before 10.15 the updater
+relaunches the browser through Launch Services without passing on its environment
+(`patches/compat/0021-updater-old-macos.patch`), so a relaunched test copy would leave its decoy home, and Launch
+Services would add it to the Mac's Recent Items. For users that relaunch only means the browser comes back as usual.
+
+The first pass switches updates on for every later release (`state/tail-state.json`, `updates.proven`); from then on
+every release whose own update test did not fail offers itself. A failed update test does not stop a release: it goes
+out with an update file that offers nothing, and the failure is reported. `OMB_UPDATES=off` pauses updates (section 6).
+
+The test needs a build newer than the installed one. Before the next Mozilla release exists, that is a rebuild of the
+published commit with a newer build id: the browser offers a same-version update whenever the build id differs
+(`UpdateService.sys.mjs`, `updateIsAtLeastAsOldAs`), and the updater refuses only an older version
+(`updater/archivereader.cpp`, `VERSION_DOWNGRADE_ERROR`). `release/release.py run VERSION --build-date YYYYMMDDHHMMSS`
+makes such a rebuild (the lock's `BUILD_DATE`, which becomes the build id, raised for that build only), and
+`release/release.py tail --update-proof DRAFT` queues it for the update test only: it runs on a night when no queued
+release needs the Mac, and it is never signed or published.
+
 ## 5. Keys
 
 Two RSA 4096 keys, made once by `update/make-mar-keys.sh`. The updater accepts a file signed by either
@@ -127,9 +176,11 @@ files, but cannot make a single installed browser accept them.
 
 ## 6. Rollback and pausing
 
-- **Pause:** publish the next release without its update file, or with an empty one. Browsers keep their version.
+- **Pause:** publish the next release with an update file that offers nothing (`OMB_UPDATES=off` for the release
+  tail). Browsers keep their version.
 - **Bad release:** the updater cannot go back to an older version (it refuses a lower version). Fix forward: rebuild
-  the same version with the faulty change reverted; a new build id with the same version is accepted.
+  the same version with the faulty change reverted (`release/release.py run VERSION --build-date ...`); a new build id
+  with the same version is accepted.
 - **Failed install:** the updater backs up each file it replaces and restores them if the install fails
   (`backup_create` / `backup_restore` in `updater.cpp`); staging happens in a copy first.
 - Profiles are protected against being opened by an older version (stock `MOZ_BLOCK_PROFILE_DOWNGRADE`).
@@ -180,7 +231,16 @@ Done on Linux (153.9.0esr source, Mozilla's tools built from it):
   refused the file at the signature check (`failed: 19`, `CERT_VERIFY_ERROR`, since that build trusts Mozilla's
   keys). This proves the update file format, the GitHub hosting and the refusal path on the real updater.
 
-Still to do, on a Mac running OS X 10.10, from a throwaway copy of the app: install build N; serve build N+1 signed
-with the real key through an enterprise policy `AppUpdateURL` pointing at a test update file; check that N+1 is
-running after one restart, the profile is intact, the app still opens without a Gatekeeper prompt, and an update
-signed with another key is refused.
+- The release tail's update steps on Linux (`release/tests/test_tail.py`, class Updates): the update part runs after
+  the smoke suite when an earlier build exists, its first pass switches updates on, the release's signed update and the
+  update file naming it are among the signed release files, a failed update test still releases with an update file
+  that offers nothing, the update-proof build is never signed, and the publish gate stops a publish before anything
+  is pushed.
+- `release/updates.py` with Mozilla's tools built from the 153.9.0esr source and the real primary key: a complete
+  update of a test app verifies against our primary certificate and not against the secondary or a throwaway one; one
+  signed with a throwaway key does not verify against ours.
+- `tests/update/update_test.py` against Mozilla's Firefox 153.8.0esr for Linux, offered Mozilla's signed update to
+  153.9.0esr: the same checks, including the switch, pass; an update signed with a throwaway key is refused.
+
+The update test on OS X 10.10 (section 4a) runs in the release tail's night slot on the test Mac; the app opening
+without a Gatekeeper prompt after an update is outside it (the test runs headless).

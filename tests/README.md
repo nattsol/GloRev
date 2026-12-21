@@ -239,6 +239,23 @@ Learned on the test iMac (OS X 10.10.5):
 - `sandbox-inprocess` runs only with `--fake-home` (against decoys) or `--allow-inprocess`: without the decoy
   home, a failing sandbox really opens files in the Mac's home folder.
 
+## The signed-update test
+
+`update/update_test.py` proves that an installed build updates itself with its own updater (docs/UPDATES.md, section
+4a). On a test Mac it runs through the runner, which installs the earlier build and keeps every rule above:
+`runner/mac_runner.py --host H --put EARLIER.zip --sha256 ... --fake-home --update-test SPEC --go`. SPEC names the new
+build's signed complete update, an update signed with a throwaway key, and the build ids; the release tail writes it.
+The test serves both updates from the machine running it to the Mac's `127.0.0.1` through ssh, so nothing is copied
+in advance, and everything it makes stays under the run folder. Its record is `update.json`, one entry per check
+(`refused.*` for the throwaway key's update, `updated.*` for the real one).
+
+The updater's switch of the staged copy runs as the browser's next start would run it, without the relaunch after it:
+on OS X before 10.15 that relaunch goes through Launch Services without the environment, which would take the test copy
+out of its decoy home and add it to Recent Items.
+
+Here, against another browser: `update/update_test.py --binary /path/to/firefox --workdir DIR --spec SPEC --json OUT`
+(`--standin` when that browser trusts other keys: the update it is offered must then be refused).
+
 - `--full-wake SECONDS` (with `--smoke-args '--sound --only audio-output,media-h264-sound,media-aac-sound --env
   MOZ_LOG=AudioStream:4,cubeb:4'`) is for hearing that sound can play, which a sleeping Mac cannot show: it runs only
   when the Mac is asleep and nothing has fully woken it or lit its display since its last sleep. It declares user

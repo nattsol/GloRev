@@ -246,8 +246,15 @@ class Audio(unittest.TestCase):
 FAKE_RUNNER = r'''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv; out = a[a.index('--out') + 1]
-part = 'sound' if '--full-wake' in a else 'headless'
+part = 'update' if '--update-test' in a else 'sound' if '--full-wake' in a else 'headless'
 mode = os.environ.get('FAKE_' + part.upper(), 'pass')
+if part == 'update':   # what tests/update/update_test.py writes, and the spec it was given
+    spec = json.load(open(a[a.index('--update-test') + 1]))
+    json.dump({'spec': spec, 'put': a[a.index('--put') + 1], 'good_mar_existed': os.path.exists(spec['good_mar'])},
+              open(os.path.join(out, 'fake-update-call.json'), 'w'))
+    json.dump({'verdict': 'pass' if mode == 'pass' else 'fail', 'from_build_id': spec['from_build_id'],
+               'to_build_id': spec['build_id'], 'checks': [{'id': 'updated.new-build', 'status': 'pass' if mode == 'pass' else 'fail'}]},
+              open(os.path.join(out, 'update.json'), 'w'))
 steps = [{'name': 'preflight'}, {'name': 'idle', 'asleep': True}]
 rec = {'tool': 'mac_runner', 'steps': steps, 'clean': True, 'smoke_rc': 0}
 code = 0
@@ -600,6 +607,320 @@ class Phases(unittest.TestCase):
         os.environ.update(OMB_PUBLISH='1', OMB_PUBLISH_DIR=os.path.join(self.root, 'p'), OMB_PUBLISH_GIT='scratch')
         self.assertEqual(tail.run_tail(self.cfg, only='publish'), 22)
         self.assertFalse(os.path.exists(os.path.join(self.root, 'p', 'releases')))
+
+
+def app_zip(path, build_id, version='153.9.0', bundle='io.github.nattsol.browser', channels='nattsol-browser-esr', floor='10.10'):
+    """A package with the files the update steps read: application.ini, Info.plist, the updater's channel list."""
+    import plistlib, zipfile
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('GloRev.app/', b'')
+        z.writestr('GloRev.app/Contents/Resources/application.ini',
+                   f'[App]\nVendor=Nattsol\nName=GloRev\nVersion={version}\nBuildID={build_id}\n')
+        z.writestr('GloRev.app/Contents/Info.plist', plistlib.dumps({'CFBundleIdentifier': bundle,
+                                                                      'CFBundleExecutable': 'glorev'}))
+        z.writestr('GloRev.app/Contents/MacOS/updater.app/Contents/MacOS/org.mozilla.updater', b'updater')
+        # as UpdateSettings.mm compiles it: the format string, then the channel list among the constant strings
+        z.writestr('GloRev.app/Contents/MacOS/updater.app/Contents/Frameworks/UpdateSettings.framework/UpdateSettings',
+                   b'\xcf\xfa\xed\xfe__TEXT\x00[Settings]\nACCEPTED_MAR_CHANNEL_IDS=%s\x00' + channels.encode() + b'\x00stringWithFormat:\x00')
+        z.writestr('GloRev.app/Contents/Resources/precomplete', 'remove "Contents/MacOS/glorev"\n')
+        z.writestr('GloRev.app/Contents/MacOS/glorev', f'a build for macOS {floor} and later, {build_id}')
+
+
+def make_app_draft(root, version, build_id, dl=None):
+    """A draft whose two packages are real zips (make_draft's are bytes), with the empty update file the draft phase
+    writes when the updater is built; Mozilla's (stand-in) source tarball goes into dl, the tail's download cache."""
+    d, commit = make_draft(root, version)
+    if dl:
+        os.makedirs(dl, exist_ok=True)
+        for f in os.listdir(os.path.join(root, 'home', 'dl')):
+            shutil.copy2(os.path.join(root, 'home', 'dl', f), os.path.join(dl, f))
+    for z, floor in ((f'GloRev-{version}-macos-x86_64.zip', '10.10'), (f'GloRev-{version}-macos10.9-x86_64.zip', '10.9')):
+        p = os.path.join(d, z)
+        app_zip(p, build_id, version=version[:-3], floor=floor)
+        open(p + '.sha256', 'w').write(tail.sha256_file(p) + '  ' + z + '\n')
+    open(os.path.join(d, 'BUILDINFO.txt'), 'a').write('legacy-support floor 10.10: aaaa\nlegacy-support floor 10.9: bbbb\n')
+    open(os.path.join(d, 'update-Darwin_x86_64-gcc3-esr.xml'), 'w').write('<?xml version="1.0" encoding="UTF-8"?>\n<updates>\n</updates>\n')
+    return d, commit
+
+
+class FakeMar:
+    """Stand-ins for Mozilla's MAR tools (release/updates.py): what was made from what, signed with what."""
+    def __init__(self, root):
+        self.root, self.calls = root, []
+        self.orig = {n: getattr(tail.updates, n) for n in ('make_mar', 'check_mar', 'sign', 'verify', 'product_info',
+                                                          'throwaway_key', 'tiny_mar', 'sign_throwaway', 'rebrand_mar')}
+        self.orig_make = tail.updates.Tools.make
+        fm = self
+
+        def make(t):
+            return t
+
+        def make_mar(t, zip_path, out, version, channel, work, bundle_id=None):
+            fm.calls.append(('make_mar', os.path.basename(zip_path), bundle_id))
+            open(out, 'w').write(f'MAR {os.path.basename(zip_path)} {version} {channel} {bundle_id}')
+            return out
+
+        def sign(t, unsigned, signed, key_cmd, certs, nickname=None):
+            r = subprocess.run(key_cmd, shell=True, capture_output=True, text=True)
+            fm.calls.append(('sign', os.path.basename(unsigned), [os.path.basename(c) for c in certs], r.returncode))
+            open(signed, 'w').write('SIGNED-PRIMARY ' + open(unsigned).read())
+            return signed
+
+        def verify(t, mar, certs):
+            ok = open(mar).read().startswith('SIGNED-PRIMARY') and any('primary' in c for c in certs)
+            return ok, ('VERIFIED: ' if ok else 'NOT VERIFIED: ') + os.path.basename(mar)
+
+        def product_info(t, mar):
+            w = open(mar).read().split()
+            return w[-2], w[-3]
+
+        def throwaway_key(t, where='/dev/shm'):
+            d = tempfile.mkdtemp(dir=fm.root)
+            open(os.path.join(d, 'throwaway.pem'), 'w').write('cert')
+            return d, 'throwaway', os.path.join(d, 'throwaway.pem')
+
+        def tiny_mar(t, out, version, channel, work):
+            open(out, 'w').write(f'TINY {version} {channel}')
+            return out
+
+        def rebrand_mar(t, src, out, version, channel, bundle_id, work):
+            fm.calls.append(('rebrand_mar', os.path.basename(src), bundle_id))
+            open(out, 'w').write(open(src).read().rsplit(' ', 1)[0] + ' ' + bundle_id)
+            return out
+
+        def sign_throwaway(t, unsigned, signed, db, nick, cert):
+            open(signed, 'w').write('SIGNED-THROWAWAY ' + open(unsigned).read())
+            return signed
+        for n, f in (('make_mar', make_mar), ('check_mar', lambda *a, **k: None), ('sign', sign), ('verify', verify),
+                     ('product_info', product_info), ('throwaway_key', throwaway_key), ('tiny_mar', tiny_mar),
+                     ('sign_throwaway', sign_throwaway), ('rebrand_mar', rebrand_mar)):
+            setattr(tail.updates, n, f)
+        tail.updates.Tools.make = make
+
+    def restore(self):
+        for n, f in self.orig.items():
+            setattr(tail.updates, n, f)
+        tail.updates.Tools.make = self.orig_make
+
+
+class Updates(unittest.TestCase):
+    """The update part, the signed update each release offers, the update-proof build, and the publish gate."""
+    events, runs, last_line = Phases.events, Phases.runs, Phases.last_line
+
+    def setUp(self):
+        Phases.setUp(self)
+        for sub in ('update', os.path.join('patches', 'hardening')):
+            os.makedirs(os.path.join(self.repo, sub), exist_ok=True)
+        shutil.copytree(os.path.join(REPO, 'update'), os.path.join(self.repo, 'update'), dirs_exist_ok=True)
+        shutil.copy2(os.path.join(REPO, 'patches', 'hardening', 'services-mar-certs.patch'),
+                     os.path.join(self.repo, 'patches', 'hardening'))
+        os.makedirs(os.path.join(self.repo, 'brand'), exist_ok=True)
+        open(os.path.join(self.repo, 'brand', 'brand.conf'), 'w').write('BRAND_NAME="GloRev"\nBRAND_SHORT="GloRev"\n')
+        self.fm = FakeMar(self.root)
+        os.environ.update(OMB_MAC_SOUND='never', OMB_MAR_PRIMARY_KEY_CMD='echo primary-key-entry',
+                          OMB_MAR_CHANNEL_ID='nattsol-browser-esr',
+                          OMB_UPDATE_URL='https://github.com/nattsol/GloRev/releases/latest/download/update-%BUILD_TARGET%-%CHANNEL%.xml')
+        st = tail.load_t(self.cfg)
+        st['tail'] = {}
+        tail.save_t(self.cfg, st)
+        self.old, _ = make_app_draft(os.path.join(self.root, 'old'), '153.9.0esr', '20261202033800', self.cfg.dl)
+
+    def tearDown(self):
+        self.fm.restore()
+        for k in ('OMB_MAC_SOUND', 'OMB_MAR_PRIMARY_KEY_CMD', 'OMB_MAR_CHANNEL_ID', 'OMB_UPDATE_URL', 'OMB_UPDATES',
+                  'FAKE_UPDATE', 'OMB_PUBLISH_GATE', 'OMB_MAC_UPDATE_TEST'):
+            os.environ.pop(k, None)
+        Phases.tearDown(self)
+
+    def publish_old(self):
+        """153.9.0esr as published: the update part installs its main package first."""
+        st = tail.load_t(self.cfg)
+        z = 'GloRev-153.9.0esr-macos-x86_64.zip'
+        st['published'] = {'153.9.0esr': {'tag': 'v153.9.0esr', 'draft': self.old, 'zip': os.path.join(self.old, z),
+                                          'zip_sha256': open(os.path.join(self.old, z + '.sha256')).read().split()[0]}}
+        tail.save_t(self.cfg, st)
+
+    def queue_new(self, version='153.10.0esr', build_id='20261230010000'):
+        d, _ = make_app_draft(os.path.join(self.root, 'new-' + version), version, build_id, self.cfg.dl)
+        tail.enqueue(self.cfg, version, d)
+        return d
+
+    def update_call(self, D):
+        p = [os.path.join(dp, 'fake-update-call.json') for dp, _, fs in os.walk(D.p('mac')) if 'fake-update-call.json' in fs]
+        return json.load(open(p[0])) if p else None
+
+    def test_first_release_offers_nothing(self):
+        d = self.queue_new('153.9.0esr', '20261202033800')
+        self.assertEqual(tail.run_tail(self.cfg), 0)
+        self.assertEqual(self.runs(), ['headless pass'])            # nothing earlier to update from
+        D = tail.Draft(tail.Ctx(self.cfg), '153.9.0esr')
+        self.assertIn('no earlier build', D.rec['phases']['mactest']['update_skip'])
+        self.assertEqual(tail.updates.offered(os.path.join(d, 'update-Darwin_x86_64-gcc3-esr.xml')), None)
+        self.assertFalse([f for f in os.listdir(os.path.join(d, 'release')) if f.endswith('.mar')])
+        self.assertIn('update-Darwin_x86_64-gcc3-esr.xml', D.rec['phases']['sign']['files'])
+        self.assertIn('Updates: the built-in updater is switched on once a signed update has installed',
+                      open(os.path.join(d, 'NOTES.md')).read())
+        self.assertFalse(tail.load_t(self.cfg).get('updates', {}).get('proven'))
+
+    def test_update_part_switches_updates_on_and_the_release_offers_itself(self):
+        self.publish_old()
+        d = self.queue_new()
+        self.assertEqual(tail.run_tail(self.cfg), 0)
+        self.assertEqual(self.runs(), ['headless pass', 'update pass'])
+        D = tail.Draft(tail.Ctx(self.cfg), '153.10.0esr')
+        call = self.update_call(D)
+        # the earlier release's main package is installed first; this draft's update from its oldest-macOS package
+        self.assertEqual(os.path.basename(call['put']), 'GloRev-153.9.0esr-macos-x86_64.zip')
+        self.assertEqual((call['spec']['from_build_id'], call['spec']['build_id']), ('20261202033800', '20261230010000'))
+        self.assertTrue(call['good_mar_existed'])
+        self.assertFalse(os.path.exists(call['spec']['good_mar']))       # the signed test update is removed after
+        # one heavy packing per draft: the release's update; the test update is it with the test copy's bundle id
+        self.assertEqual([c for c in self.fm.calls if c[0] == 'make_mar'], [('make_mar', 'GloRev-153.10.0esr-macos10.9-x86_64.zip', None)])
+        self.assertIn(('rebrand_mar', 'GloRev-153.10.0esr.complete.mar.unsigned', 'io.github.nattsol.browser.omb-test'), self.fm.calls)
+        self.assertEqual(call['spec']['mar_name'], 'GloRev-153.10.0esr.complete.mar')
+        st = tail.load_t(self.cfg)
+        self.assertEqual(st['updates']['proven']['version'], '153.10.0esr')
+        self.assertIn('update-passed', self.events())
+        # signed: the complete update and the update file that offers it, both in the signed release files
+        sg = D.rec['phases']['sign']
+        self.assertTrue(sg['update']['offered'])
+        self.assertEqual(sg['update']['package'], 'GloRev-153.10.0esr-macos10.9-x86_64.zip')
+        self.assertIn('GloRev-153.10.0esr.complete.mar', sg['files'])
+        rd = os.path.join(d, 'release')
+        sums = open(os.path.join(rd, 'SHA256SUMS')).read()
+        self.assertIn('GloRev-153.10.0esr.complete.mar', sums)
+        self.assertTrue(open(os.path.join(rd, 'GloRev-153.10.0esr.complete.mar')).read().startswith('SIGNED-PRIMARY MAR GloRev-153.10.0esr-macos10.9'))
+        url, bid, av = tail.updates.offered(os.path.join(rd, 'update-Darwin_x86_64-gcc3-esr.xml'))
+        self.assertEqual(url, 'https://github.com/nattsol/GloRev/releases/download/v153.10.0esr/GloRev-153.10.0esr.complete.mar')
+        self.assertEqual((bid, av), ('20261230010000', '153.10.0'))
+        notes = open(os.path.join(d, 'NOTES.md')).read()
+        self.assertIn('153.9.0esr updated itself to this release with its built-in updater', notes)
+        self.assertIn('Updates: installed copies update themselves to this release (GloRev-153.10.0esr.complete.mar', notes)
+        self.assertIn('update test passed on the Mac', self.last_line())
+
+    def test_failed_update_test_releases_offering_nothing(self):
+        self.publish_old()
+        d = self.queue_new()
+        os.environ['FAKE_UPDATE'] = 'fail'
+        self.assertEqual(tail.run_tail(self.cfg), 0)               # the release still goes on: new installs are fine
+        D = tail.Draft(tail.Ctx(self.cfg), '153.10.0esr')
+        self.assertTrue(D.rec['phases']['mactest']['ok'])
+        self.assertEqual(D.rec['phases']['mactest']['parts']['update']['outcome'], 'failed')
+        self.assertIn('update-failed', self.events())
+        self.assertFalse(D.rec['phases']['sign']['update']['offered'])
+        self.assertIsNone(tail.updates.offered(os.path.join(d, 'release', 'update-Darwin_x86_64-gcc3-esr.xml')))
+        self.assertFalse(tail.load_t(self.cfg).get('updates', {}).get('proven'))
+        self.assertIn('the update test did not pass', open(os.path.join(d, 'NOTES.md')).read())
+        self.assertIn('update test FAILED', self.last_line())
+
+    def test_update_test_leaving_a_trace_is_loud(self):
+        self.publish_old()
+        self.queue_new()
+        os.environ['FAKE_UPDATE'] = 'trace'
+        self.assertEqual(tail.run_tail(self.cfg), 18)
+        self.assertIn('left something on the Mac', open(os.path.join(self.home, 'tail', '153.10.0esr', 'FAILED.md')).read())
+
+    def test_updates_off_pauses_every_release(self):
+        self.publish_old()
+        d = self.queue_new()
+        os.environ['OMB_UPDATES'] = 'off'
+        self.assertEqual(tail.run_tail(self.cfg), 0)
+        self.assertEqual(self.runs(), ['headless pass', 'update pass'])
+        self.assertIsNone(tail.updates.offered(os.path.join(d, 'release', 'update-Darwin_x86_64-gcc3-esr.xml')))
+        self.assertIn('updates are paused', open(os.path.join(d, 'NOTES.md')).read())
+
+    def test_update_proof_build_switches_updates_on_and_is_never_signed(self):
+        # 153.9.0esr published; a rebuild of it with a newer build id, queued only for the update test
+        self.publish_old()
+        D0 = tail.enqueue(self.cfg, '153.9.0esr', self.old)
+        D0.rec['result'] = 'published'; D0.save()
+        proof, _ = make_app_draft(os.path.join(self.root, 'proof'), '153.9.0esr', '20261221120000', self.cfg.dl)
+        P = tail.register_update_proof(self.cfg, proof)
+        self.assertEqual(tail.run_tail(self.cfg), 0)
+        self.assertEqual(self.runs(), ['update pass'])
+        P = tail.Draft(tail.Ctx(self.cfg), 'update-proof')
+        call = self.update_call(P)
+        self.assertEqual((call['spec']['from_build_id'], call['spec']['build_id']), ('20261202033800', '20261221120000'))
+        self.assertEqual(P.rec['result'], 'update test passed: updates are on')
+        self.assertNotIn('sign', P.rec['phases'])
+        self.assertFalse(os.path.exists(os.path.join(P.draft, 'release')))
+        self.assertEqual(tail.load_t(self.cfg)['updates']['proven']['kind'], 'update-proof')
+        self.assertFalse(os.path.exists(os.path.join(P.draft, 'release')))                            # nothing signed for release
+        self.assertEqual(tail.run_tail(self.cfg), 0)               # done: it does not run again
+        self.assertEqual(self.runs(), ['update pass'])
+        self.assertIn('updates: on since', tail.list_text(self.cfg))
+
+    def test_update_proof_waits_while_a_queued_draft_needs_the_mac(self):
+        d = self.queue_new('153.9.0esr', '20261202033800')
+        proof, _ = make_app_draft(os.path.join(self.root, 'proof'), '153.9.0esr', '20261221120000', self.cfg.dl)
+        tail.register_update_proof(self.cfg, proof)
+        os.environ['FAKE_HEADLESS'] = 'doubt'
+        self.assertEqual(tail.run_tail(self.cfg), 0)
+        self.assertEqual(self.runs(), ['headless doubt'])          # the proof did not use the Mac
+        os.environ['FAKE_HEADLESS'] = 'pass'
+        os.environ['OMB_NOW'] = '2026-12-20T02:05:00+00:00'      # the next night: the draft, then the proof from it
+        self.assertEqual(tail.run_tail(self.cfg), 0)
+        self.assertEqual(self.runs(), ['headless doubt', 'headless pass', 'update pass'])
+        P = tail.Draft(tail.Ctx(self.cfg), 'update-proof')
+        self.assertEqual(self.update_call(P)['spec']['from_build_id'], '20261202033800')
+
+    def test_update_from_picks_the_newest_older_build(self):
+        self.publish_old()
+        newer_same_version, _ = make_app_draft(os.path.join(self.root, 'x'), '153.9.0esr', '20261225000000', self.cfg.dl)
+        D = tail.enqueue(self.cfg, '153.9.0esr', newer_same_version)
+        to = tail.updates.app_info(os.path.join(newer_same_version, 'GloRev-153.9.0esr-macos10.9-x86_64.zip'))
+        fr = tail.update_from(tail.Ctx(self.cfg), D, to)
+        self.assertEqual((fr['version'], fr['build_id'], fr['how']), ('153.9.0esr', '20261202033800', 'published'))
+        older_build = dict(to, build_id='20261101000000')           # an older build of the same version: nothing
+        self.assertIsNone(tail.update_from(tail.Ctx(self.cfg), D, older_build))
+
+    def use_clone(self):
+        """A git clone of this repository as the tail's repository (publishing pushes its commit)."""
+        clone = os.path.join(self.root, 'clone')
+        subprocess.run(['git', 'clone', '-q', '--no-local', REPO, clone], check=True)
+        for sub in ('keys', 'update', 'brand', os.path.join('patches', 'hardening'), 'release'):
+            src = os.path.join(self.repo, sub)
+            if os.path.isdir(src):
+                shutil.copytree(src, os.path.join(clone, sub), dirs_exist_ok=True)
+        self.cfg.repo = clone
+
+    def test_publish_gate_refuses_and_nothing_goes_out(self):
+        self.publish_old()
+        self.queue_new()
+        self.use_clone()
+        self.assertEqual(tail.run_tail(self.cfg), 0)               # tested and signed, publishing off
+        pub = os.path.join(self.root, 'pub')
+        gate_log = os.path.join(self.root, 'gate-args')
+        os.environ.update(OMB_PUBLISH='1', OMB_PUBLISH_DIR=pub, OMB_PUBLISH_GIT='scratch',
+                          OMB_PUBLISH_GATE=f'{sys.executable} -c "import sys; open(\'{gate_log}\', \'a\').write(sys.argv[1] + \'\\n\'); sys.exit(3)"')
+        self.assertEqual(tail.run_tail(self.cfg, only='publish', version='153.10.0esr'), 22)
+        self.assertEqual(open(gate_log).read().split(), [self.commit])
+        self.assertFalse(os.path.exists(os.path.join(pub, 'releases')))
+        self.assertFalse(os.path.exists(os.path.join(pub, 'git')) and subprocess.run(
+            ['git', '--git-dir', os.path.join(pub, 'git'), 'show-ref'], capture_output=True, text=True).stdout)
+        self.assertIn('the publish gate (OMB_PUBLISH_GATE) refused commit',
+                      open(os.path.join(self.home, 'tail', '153.10.0esr', 'FAILED.md')).read())
+
+    def test_publish_gate_passes_and_the_update_is_published(self):
+        self.publish_old()
+        d = self.queue_new()
+        pub = os.path.join(self.root, 'pub')
+        self.use_clone()
+        gate_log = os.path.join(self.root, 'gate-args')
+        os.environ.update(OMB_PUBLISH='1', OMB_PUBLISH_DIR=pub, OMB_PUBLISH_GIT='scratch',
+                          OMB_PUBLISH_GATE=f'{sys.executable} -c "import sys; open(\'{gate_log}\', \'a\').write(sys.argv[1] + \'\\n\')"')
+        self.assertEqual(tail.run_tail(self.cfg), 0)
+        self.assertEqual(open(gate_log).read().split(), [self.commit])
+        rel = json.load(open(os.path.join(pub, 'releases', 'v153.10.0esr', 'release.json')))
+        names = [a['name'] for a in rel['assets']]
+        self.assertIn('GloRev-153.10.0esr.complete.mar', names)
+        self.assertIn('update-Darwin_x86_64-gcc3-esr.xml', names)
+        latest = os.path.join(pub, 'releases', 'latest', 'update-Darwin_x86_64-gcc3-esr.xml')
+        self.assertEqual(tail.updates.offered(latest)[1], '20261230010000')
+        st = tail.load_t(self.cfg)
+        self.assertTrue(st['published']['153.10.0esr']['update']['offered'])
+        D = tail.Draft(tail.Ctx(self.cfg), '153.10.0esr')
+        self.assertTrue(D.rec['phases']['publish']['gate']['ok'])
 
 
 if __name__ == '__main__':

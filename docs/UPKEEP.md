@@ -246,4 +246,5 @@ artifacts expire about a year after their release; docs/PROVENANCE.md says how t
 | The test Mac stays unavailable (event mactest-stalled) | someone looks at why (each night's record in tail.json says) | as it happens |
 | The yearly ESR move | planned work ("The yearly ESR move") | once a year (ESR 175: 2027-06-29) |
 | Turning publishing on, a new signing key, a new test Mac | the maintainers | once |
-| Offering the first signed update (the updater is built into every release since 153.9.0esr, and each release carries an update file that offers nothing) | services work (docs/UPDATES.md sections 1, 3 and 4); the tail then also has update files to sign | once |
+| Signed updates for installed copies | no one: the release tail switches them on when its update test first passes on the test Mac, and offers each later release whose own update test did not fail (docs/UPDATES.md section 4a); `OMB_UPDATES=off` pauses them | once, by itself |
+| A failed update test (event update-failed; that release went out offering nothing to installed copies) | someone reads the night's records (tail.json, mac/<night>-update/update.json) | as it happens |
