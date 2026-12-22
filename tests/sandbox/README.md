@@ -115,6 +115,9 @@ policies' home is the browser's `HOME` environment variable (Sandbox.mm passes `
 process may read the real home's login keychain (Mozilla's `home-subpath "/Library/Keychains"` rule) and no
 process may read the decoy's. `sandbox_check` only evaluates the policy: no file in either home is opened.
 
+A child process turns its sandbox on while it starts, before it is given any content. `probe.py` asks again, for up to
+15 seconds in all, about a child it finds unsandboxed, and fails it only if it stays so (`test_probe.py`).
+
 ## The audio event loop on 10.12 and earlier (`waker/`)
 
 With the content sandbox on, Firefox plays page audio in the main process through AudioIPC, whose event loop runs on

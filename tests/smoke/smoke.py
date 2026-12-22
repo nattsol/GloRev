@@ -243,13 +243,21 @@ def main():
 
     def recover(cid, status, detail, data, hung):
         """The browser, or the tab a check used, no longer answers: a hang. Keep a sample of every thread of the
-        hung process, then start the browser again on the same profile so the remaining checks still say
+        hung process, and for a tab of the browser process too (a tab often waits for it: sound, network, windows),
+        and the browser's log; then start the browser again on the same profile so the remaining checks still say
         something. Returns (status, detail, data, ok)."""
         pid = tab_pid() if hung == "tab" else None
         detail += " (the %s stopped answering: hung)" % (
             "browser" if hung == "browser" else "tab's content process%s" % (" %s" % pid if pid else ""))
-        sample = launcher.hang_sample(os.path.join(out_dir, "hang-%s.txt" % cid), pid=pid)
-        data = dict(data or {}, hang_sample=sample, hung=hung)
+        kept = {"hang_sample": launcher.hang_sample(os.path.join(out_dir, "hang-%s.txt" % cid), pid=pid)}
+        if pid:
+            kept["hang_sample_browser"] = launcher.hang_sample(os.path.join(out_dir, "hang-%s-browser.txt" % cid))
+        text = launcher.browser_log(tail=1000000)
+        if text:
+            kept["hang_log"] = os.path.join(out_dir, "hang-%s-log.txt" % cid)
+            with open(kept["hang_log"], "w") as f:
+                f.write(text)
+        data = dict(data or {}, hung=hung, **kept)
         try:
             run.m.close()
         except Exception:

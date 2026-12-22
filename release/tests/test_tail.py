@@ -271,7 +271,7 @@ else:
     rec['smoke_rc'] = 1 if mode in ('fail', 'woke') else 0
     code = 0 if mode == 'pass' else 1
     json.dump({'verdict': 'pass' if mode != 'fail' else 'fail', 'counts': {'pass': 24, 'fail': int(mode == 'fail'),
-               'xfail': 1, 'skip': 1}, 'results': [{'name': 'pages', 'status': 'fail'}] if mode == 'fail' else []},
+               'xfail': 1, 'skip': 1}, 'results': [{'id': 'pages', 'status': 'fail'}] if mode == 'fail' else []},
               open(os.path.join(out, 'smoke.json'), 'w'))
 json.dump(rec, open(os.path.join(out, 'mac-run.json'), 'w'))
 open(os.environ['FAKE_LOG'], 'a').write(part + ' ' + mode + '\n')
@@ -409,11 +409,23 @@ class Phases(unittest.TestCase):
         rc = tail.run_tail(self.cfg)
         self.assertEqual(rc, 18)
         D = tail.Draft(tail.Ctx(self.cfg), '153.9.0esr')
-        self.assertIn('smoke suite failed', open(D.p('FAILED.md')).read())
+        self.assertIn("smoke suite failed (exit 1; failed checks: ['pages'])", open(D.p('FAILED.md')).read())
         self.assertIn('failed ' + D.p('FAILED.md'), self.events())
         self.assertNotIn('sign', [p for p in D.rec['phases'] if D.rec['phases'][p].get('ok')])
         self.assertFalse(os.path.exists(os.path.join(self.draft, 'release')))
         self.assertEqual(tail.run_tail(self.cfg), 18)          # stays failed until --retry
+
+    def test_retry_is_run_by_the_next_night(self):
+        self.seed_sound()
+        os.environ['FAKE_HEADLESS'] = 'fail'
+        self.assertEqual(tail.run_tail(self.cfg), 18)
+        n = len(self.runs())
+        self.assertEqual(tail.run_tail(self.cfg, version='153.9.0esr', retry=True), 0)
+        self.assertEqual(len(self.runs()), n)                  # this night had its try
+        os.environ.update(FAKE_HEADLESS='pass', OMB_NOW='2026-12-20T02:05:00+00:00')
+        self.assertEqual(tail.run_tail(self.cfg), 0)           # the nightly run, without --retry
+        self.assertEqual(len(self.runs()), n + 1)
+        self.assertTrue(tail.Draft(tail.Ctx(self.cfg), '153.9.0esr').rec['phases']['mactest']['ok'])
 
     def notices(self):
         return [l for l in self.events().splitlines() if l.startswith('tail-done ')]

@@ -28,10 +28,15 @@ import os
 import platform
 import subprocess
 import sys
+import time
 
 SANDBOX_FILTER_NONE = 0
 SANDBOX_FILTER_PATH = 1
 SANDBOX_FILTER_GLOBAL_NAME = 2
+
+# A child process turns its own sandbox on while it starts, before it is given any content, so one the browser has
+# only just launched is not sandboxed yet. The probe gives such children this long, all together, to get there.
+START_UP_SECONDS = 15
 
 # Process type, from the last arguments Firefox gives each child (geckoargs: the type string is the final argument
 # before the Mach port name on macOS). The content process is "tab".
@@ -59,6 +64,26 @@ def processes():
         if len(parts) == 3:
             rows.append((int(parts[0]), int(parts[1]), parts[2]))
     return rows
+
+
+def running(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def wait_sandboxed(is_sandboxed, is_running, deadline, now=time.time, sleep=time.sleep):
+    """True once the process is sandboxed, None if it ended first, False if it is still unsandboxed at the deadline."""
+    while True:
+        if is_sandboxed():
+            return True
+        if not is_running():
+            return None
+        if now() >= deadline:
+            return False
+        sleep(0.25)
 
 
 def child_type(command):
@@ -149,9 +174,19 @@ def main():
     children = [(p, child_type(c), c) for p, pp, c in rows if pp == parent]
 
     report = {"os": platform.mac_ver()[0], "app": app, "parent_pid": parent, "parent_sandboxed":
-              check(parent, None, SANDBOX_FILTER_NONE) == 1, "children": [], "failures": []}
+              check(parent, None, SANDBOX_FILTER_NONE) == 1, "children": [], "ended": [], "failures": []}
+    t0 = time.time()
     for pid, typ, cmd in children:
-        entry = {"pid": pid, "type": typ, "sandboxed": check(pid, None, SANDBOX_FILTER_NONE) == 1, "checks": []}
+        def is_sandboxed(pid=pid):
+            return check(pid, None, SANDBOX_FILTER_NONE) == 1
+        entry = {"pid": pid, "type": typ, "sandboxed": is_sandboxed(), "checks": []}
+        if not entry["sandboxed"]:
+            t1 = time.time()
+            entry["sandboxed"] = wait_sandboxed(is_sandboxed, lambda pid=pid: running(pid), t0 + START_UP_SECONDS)
+            entry["starting_s"] = round(time.time() - t1, 1)
+            if entry["sandboxed"] is None:  # it ended while it was starting: nothing left to ask about
+                report["ended"].append({"pid": pid, "type": typ})
+                continue
         if not entry["sandboxed"]:
             report["failures"].append("pid %d (%s) is not sandboxed" % (pid, typ))
         for name, op, arg, expect in expectations(homes, profile, app):
@@ -174,12 +209,16 @@ def main():
     print("macOS %s, browser pid %d, %d child processes" % (report["os"], parent, len(children)))
     for e in report["children"]:
         bad = sum(1 for c in e["checks"] if not c["ok"])
-        print("  pid %-6d %-9s sandboxed=%-5s checks %d/%d as expected" % (
-            e["pid"], e["type"], e["sandboxed"], len(e["checks"]) - bad, len(e["checks"])))
+        print("  pid %-6d %-9s sandboxed=%-5s checks %d/%d as expected%s" % (
+            e["pid"], e["type"], e["sandboxed"], len(e["checks"]) - bad, len(e["checks"]),
+            " (was starting: asked again for %.1f s)" % e["starting_s"] if "starting_s" in e else ""))
+    for e in report["ended"]:
+        print("  pid %-6d %-9s ended while it was starting" % (e["pid"], e["type"]))
     for f in report["failures"]:
         print("FAIL " + f)
-    print("PASS" if not report["failures"] and children else "FAIL")
-    return 0 if not report["failures"] and children else 1
+    ok = bool(report["children"]) and not report["failures"]
+    print("PASS" if ok else "FAIL")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

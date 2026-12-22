@@ -653,6 +653,10 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
         rec.pop('failed', None); rec['ok'] = False
         if proof:
             rec.get('parts', {}).pop('update', None)
+        elif D.rec.get('result', '').startswith('failed'):   # or the nightly runs, which do not retry, would skip it
+            D.rec['result'] = 'queued for the overnight Mac test'
+            D.status('BUILT AND CHECKED; NEXT: the overnight test on a real Mac again (release/release.py tail)')
+        D.save()
     zipn = D.main_zip()
     zpath = os.path.join(D.draft, zipn)
     zsha = open(zpath + '.sha256').read().split()[0]
@@ -838,7 +842,7 @@ def run_part(ctx, D, part, zpath, zsha, key, spec=None):
     cmd = [sys.executable, s.runner, '--host', s.mac_host, '--put', zpath, '--sha256', zsha, '--label', s.label,
            '--out', out, '--go', '--fake-home', '--idle-min', '99999999', '--wait-others', '0'] + s.runner_args
     if part == 'headless':
-        cmd += ['--sandbox-logging', '--smoke-args', '--env MOZ_LOG=cubeb:4']
+        cmd += ['--sandbox-logging', '--smoke-args', '--env MOZ_LOG=timestamp,cubeb:4']
     elif part == 'sound':
         cmd += ['--full-wake', '240', '--smoke-args', f'--sound --only {SOUND_ONLY} --env MOZ_LOG=AudioStream:4,cubeb:4']
     elif part == 'update':
@@ -878,8 +882,7 @@ def run_part(ctx, D, part, zpath, zsha, key, spec=None):
     if os.path.exists(os.path.join(out, 'smoke.json')):
         sj = json.load(open(os.path.join(out, 'smoke.json')))
         smoke = {'verdict': sj.get('verdict'), 'counts': sj.get('counts', {}),
-                 'failed': [r.get('name') or r.get('check') for r in sj.get('results', [])
-                            if isinstance(r, dict) and str(r.get('status', r.get('result', ''))).lower() in ('fail', 'error')]}
+                 'failed': [r.get('id') for r in sj.get('results', []) if r.get('status') in ('fail', 'error')]}
     res['smoke'] = smoke
     if part == 'update' and os.path.exists(os.path.join(out, 'update.json')):
         uj = json.load(open(os.path.join(out, 'update.json')))

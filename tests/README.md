@@ -145,7 +145,9 @@ nearest exported name is usually wrong.
 
 After every check the suite asks whether the browser and its tab still answer. A browser or tab that no longer
 answers is a hang: the check fails, a sample of every thread of the hung process is kept beside the JSON record
-(macOS, `hang-<check>.txt`), and the browser starts again on the same profile so the rest of the suite still runs.
+(macOS, `hang-<check>.txt`; for a tab also the browser process it may be waiting for, `hang-<check>-browser.txt`) with
+the browser's log (`hang-<check>-log.txt`), and the browser starts again on the same profile so the rest of the suite
+still runs.
 `clean-quit` then names the checks that needed a restart.
 
 Expected failures: `smoke/expectations.json` lists, per build label, the checks expected to fail and the work
