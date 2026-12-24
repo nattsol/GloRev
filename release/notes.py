@@ -12,8 +12,8 @@ so and release/release.py notes VERSION --draft DIR fills them in later.
 import datetime as dt, json, os, re, subprocess, urllib.error, urllib.request
 
 PD = os.environ.get('OMB_PRODUCT_DETAILS', 'https://product-details.mozilla.org/1.0')
-ADV_API = 'https://api.github.com/repos/mozilla/foundation-security-advisories/contents/announce'
-ADV_RAW = 'https://raw.githubusercontent.com/mozilla/foundation-security-advisories/main/announce'
+ADV_API = os.environ.get('OMB_ADVISORY_API', 'https://api.github.com/repos/mozilla/foundation-security-advisories/contents/announce')
+ADV_RAW = os.environ.get('OMB_ADVISORY_RAW', 'https://raw.githubusercontent.com/mozilla/foundation-security-advisories/main/announce')
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 

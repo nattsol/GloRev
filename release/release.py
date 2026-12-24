@@ -75,6 +75,8 @@ Configuration (environment; all optional except OMB_OS_EXPORTS):
   OMB_SAFEBROWSING_KEY_CMD  a command that prints the Safe Browsing key (e.g. a secret store read), used when
                     OMB_SAFEBROWSING_KEYFILE is not given: the key goes to a file in /dev/shm (mode 600) for the
                     build and is removed when the run ends
+  OMB_MOZ_ARCHIVE, OMB_PRODUCT_DETAILS, OMB_ADVISORY_API, OMB_ADVISORY_RAW  other addresses for Mozilla's release
+                    archive, product-details and security advisories: a rehearsal of a release Mozilla has not made yet
   OMB_KEEP_RUNS     finished runs whose out/ and state/ folders are kept (default 2); drafts always stay
   OMB_KEEP_BUILD    1 keeps a finished run's whole build tree (sources, objects, toolchains: about 13 GB); by
                     default only out/ and state/ are kept
