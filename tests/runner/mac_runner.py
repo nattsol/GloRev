@@ -4,7 +4,7 @@
 Written for a test Mac reached over ssh. It:
 
   1. starts only when the Mac is idle (asleep, or awake with no keyboard or mouse input for --idle-min seconds)
-     and not busy;
+     and not busy; on a Mac that was awake, a watcher there stops the test browser within about a second of any input;
   2. records the state of every place a browser run can leave something (below);
   3. has the Mac download the app (.zip or .dmg) itself and checks its SHA-256 (nothing big is copied over
      ssh); a .dmg is mounted out of sight (no Finder window), copied and unmounted;
@@ -57,6 +57,7 @@ echo "idle_s=$((idle_ns / 1000000000))"
 # The idle counter resets on dark wakes, so it is trusted only when the Mac is awake.
 echo "caps=$(pmset -g systemstate | sed -n 's/Current System Capabilities are: *//p')"
 echo "display_power=$(ioreg -n IODisplayWrangler | grep -o '"CurrentPowerState"=[0-9]' | tail -1 | cut -d= -f2)"
+[ -f "__RUN__/used" ] && echo "used=1"   # the watcher (GUARD) saw input
 # Other test browsers: any app started from /tmp (another tester's throwaway copy).
 ps -axo pid=,command= | awk '$2 ~ /^(\/private)?\/tmp\/.*\.app\/Contents\/MacOS\// {print "other_test=" $1 " " $2}' | grep -v -F "__RUN__"
 echo "os=$(sw_vers -productVersion) build=$(sw_vers -buildVersion)"
@@ -249,6 +250,23 @@ sleep 1
 pgrep -x "Problem Reporter" >/dev/null && echo "still open" || echo "closed"
 '''
 
+# On a Mac that was awake when the run began: once a second, any keyboard or mouse input since then (an idle time shorter
+# than the run) stops the test browser at once and leaves the file "used", which this script reads.
+GUARD = r'''
+cat > "__RUN__/guard.sh" <<'EOF'
+run="$1"; t0=$(date +%s)
+while [ -d "$run" ]; do
+  idle=$(( $(ioreg -c IOHIDSystem -d 4 | awk '/HIDIdleTime/ {print $NF; exit}') / 1000000000 ))
+  if [ -e "$run/used" ] || [ "$idle" -lt $(( $(date +%s) - t0 - 1 )) ]; then
+    : > "$run/used"; pkill -9 -f -- "$(basename "$run")/unpacked/"
+  fi
+  sleep 1
+done
+EOF
+nohup /bin/bash "__RUN__/guard.sh" "__RUN__" </dev/null >/dev/null 2>&1 &
+sleep 3; pgrep -f -- "__RUN__/guard.sh" >/dev/null && echo guard=1
+'''
+
 STOP = r'''
 # our processes only: every command line that holds the run folder. A browser can start a helper as it quits
 # (a background task), so wait until none is left.
@@ -349,8 +367,8 @@ def main():
                     help="other app bundles that must not change (file list, sizes and times are compared)")
     ap.add_argument("--full-wake", type=int, default=0, metavar="SECONDS",
                     help="wake the Mac fully (display lit, audio hardware on) for at most SECONDS while the smoke "
-                         "suite runs, then put it back to sleep. Only when it is asleep and nothing has woken it since "
-                         "its last sleep; the volume is read before and after and never changed. Pair with --smoke-args '--sound --only audio-output,...'")
+                         "suite runs, then put it back to sleep. Only when nothing has woken it since its last "
+                         "sleep; a Mac that is awake and idle is used as it is, its display left off; the volume is read before and after and never changed. Pair with --smoke-args '--sound --only audio-output,...'")
     ap.add_argument("--keep-bundle-id", action="store_true",
                     help="leave the copy's bundle ID (default: append .omb-test, so it never shares preferences, saved "
                          "state or a LaunchServices record with an installed copy of the same app)")
@@ -395,6 +413,20 @@ def main():
             json.dump(record, f, indent=1)
         sys.exit(code)
 
+    awake_since = None   # set when the Mac was already awake (and idle) at the start
+
+    def in_use(k):
+        """Has anyone touched the Mac? Our own traffic wakes a sleeping one in the dark and resets its idle counter, so there
+        only a full wake counts; one that was awake all along must have been idle for longer than the run has lasted."""
+        if k.get("used") == "1":
+            return True
+        if "Graphics" not in k.get("caps", ""):
+            return False
+        limit = args.stop_if_active
+        if awake_since is not None:
+            limit = max(limit, time.monotonic() - awake_since - 5)
+        return int(k.get("idle_s") or 999999) < limit
+
     # 1. idle and not busy
     rc, out = mac.sh(PREFLIGHT.replace("__RUN__", run_dir))
     pre = kv(out)
@@ -406,15 +438,20 @@ def main():
             finish(3)
         step("idle", asleep=asleep, note="asleep (the idle counter resets on our dark wakes, so it is not read)"
              if asleep else "awake, idle %s s" % pre.get("idle_s"))
-        if args.full_wake:
+        if not asleep:
+            awake_since = time.monotonic()   # from here on, an idle time shorter than the run means input
+        if args.full_wake and asleep:
             rc, o = mac.sh(SINCE_LAST_SLEEP, show=False)
             since = kv(o)
             step("since-last-sleep", **since)
-            if not asleep or since.get("full_wakes_since", "1") != "0" or since.get("display_on_since", "1") != "0" \
+            if since.get("full_wakes_since", "1") != "0" or since.get("display_on_since", "1") != "0" \
                     or "Graphics" in since.get("caps", ""):
-                step("stop", why="full wake skipped: the Mac was awake, or has been woken (not in the dark) since its "
-                                 "last sleep")
+                step("stop", why="full wake skipped: the Mac has been woken (not in the dark) since its last sleep")
                 finish(3)
+        elif args.full_wake and "Audio" not in pre.get("caps", ""):
+            step("stop", why="the Mac is awake but its audio hardware is not on (%s)" % pre.get("caps"))
+            finish(3)
+        if args.full_wake:
             rc, o = mac.sh(VOLUME, show=False)
             volume_before = o.strip()
             step("volume-before", settings=volume_before)
@@ -506,7 +543,9 @@ def main():
     start_epoch = out.strip() or "0"
 
     hold = None
-    if args.full_wake and not dry:
+    if args.full_wake and not dry and awake_since is not None:
+        step("full-wake", caps=pre.get("caps"), already_awake=True)   # audio hardware on, display left as it is
+    elif args.full_wake and not dry:
         rc, o = mac.sh(FULL_WAKE_START.replace("__SECS__", str(int(args.full_wake))), show=False)
         k = kv(o)
         hold = k.get("hold")
@@ -553,20 +592,31 @@ def main():
         smoke_rc = None
         stopped_by_wake = False
     else:
-        proc = subprocess.Popen(smoke_cmd)
-        stopped_by_wake = False
-        while proc.poll() is None:
+        stopped_by_wake, proc = False, None
+        if awake_since is not None:
+            rc, o = mac.sh(GUARD.replace("__RUN__", run_dir), show=False)
+            rc, p = mac.sh(PREFLIGHT.replace("__RUN__", run_dir), show=False)
+            step("guard", running="guard=1" in o, idle_s=kv(p).get("idle_s"))
+            if "guard=1" not in o or in_use(kv(p)):
+                stopped_by_wake = True
+        if not stopped_by_wake:
+            proc = subprocess.Popen(smoke_cmd)
+        while proc and proc.poll() is None:
             time.sleep(15)
             if args.stop_if_active and proc.poll() is None:
                 _rc, o = mac.sh(PREFLIGHT.replace("__RUN__", run_dir), show=False, timeout=90)
                 k = kv(o)
-                # our own traffic wakes it in the dark and resets the idle counter: only a full wake counts
-                if "Graphics" in k.get("caps", "") and int(k.get("idle_s", 999999)) < args.stop_if_active:
+                if in_use(k):
                     stopped_by_wake = True
                     step("woke", idle_s=kv(o).get("idle_s"))
                     mac.sh(STOP.replace("__RUN__", run_dir))
                     break
-        smoke_rc = proc.wait()
+        smoke_rc = proc.wait() if proc else 1
+        if awake_since is not None and not stopped_by_wake:   # input in the last seconds, after the loop's last look
+            rc, o = mac.sh(PREFLIGHT.replace("__RUN__", run_dir), show=False)
+            stopped_by_wake = in_use(kv(o))
+            step("still-idle", idle_s=kv(o).get("idle_s"), display_power=kv(o).get("display_power"),
+                 display_power_before=pre.get("display_power"))
     step("smoke", rc=smoke_rc, stopped_because_the_mac_woke=stopped_by_wake, suite="update" if args.update_test else "smoke")
 
     if args.sandbox_logging:
@@ -608,6 +658,9 @@ def main():
     # 5. remove everything the run made, then prove it
     rc, out = mac.sh(STOP.replace("__RUN__", run_dir))
     step("stop-processes", result=out.strip()[-100:])
+    if args.full_wake and awake_since is not None:
+        rc, o = mac.sh(VOLUME, show=False)
+        step("volume-after", volume_unchanged=(o.strip() == volume_before), settings=o.strip())
     if hold is not None:
         FULL_WAKE_PENDING.clear()
         rc, o = mac.sh(VOLUME, show=False)

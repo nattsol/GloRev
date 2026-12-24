@@ -133,7 +133,8 @@ removes the folder afterwards. Headless by default: nothing appears on screen.
 | extension-unsigned-refused | an unsigned extension is refused |
 | extension-signed-installs | a signed extension from addons.mozilla.org installs, then is removed |
 | memory | memory with five busy tabs stays under `--memory-budget` MB (default 2000). Judged by the browser's own count where it is a real size; on OS X 10.10 it is not (every process reports the same figure), so by each process's own memory as `top` and Activity Monitor give it. |
-| audio-output | a page's sound output opens: a Web Audio context with no sources (digital silence) runs its clock past 0.5 s. On a Mac asleep in a dark wake there is no audio hardware ("CPU Network" only), so the check skips; a tab that freezes still fails it |
+| audio-output | a page's sound output opens: a Web Audio context with no sources (digital silence) runs its clock past 0.5 s. On a Mac asleep in a dark wake the audio hardware is off ("CPU Network" only) and CoreAudio can block for minutes, so the check skips; a tab that freezes with the hardware on fails it |
+| audio-output-repeat | `--sound` only: audio-output in twelve new tabs in a row, so a stream that hangs only now and then shows |
 | about-support | the data about:support shows (Troubleshoot.snapshot()) comes back within 120 s; asked step by step (graphics info, audio backend, audio devices, then the whole snapshot), so a hang names its step. Run last |
 | clean-quit | the browser quits when asked and leaves no process behind |
 | no-crashes | no crash dump in the profile and no new macOS crash report |
@@ -202,7 +203,8 @@ A growth figure needs a run of hours: in the first half hour settled memory stil
 `runner/mac_runner.py` wraps the smoke suite for a Mac reached over ssh and leaves the Mac as it was:
 
 1. Starts only when the Mac is idle (asleep, or awake with no keyboard or mouse input for `--idle-min` seconds: 300
-   headless, 900 windowed) and not busy.
+   headless, 900 windowed) and not busy. On a Mac that was awake, a small watcher runs there for the length of the test:
+   any input stops the test browser within about a second, and the run cleans up and counts as no result.
 2. The Mac downloads the app zip itself and checks its SHA-256; nothing large is copied over ssh.
 3. Records, before and after, every place a browser run can leave something: the app's Application Support,
    Preferences, Saved Application State and Caches entries, crash reports, every `profiles.ini` and `installs.ini`,
@@ -258,9 +260,10 @@ out of its decoy home and add it to Recent Items.
 Here, against another browser: `update/update_test.py --binary /path/to/firefox --workdir DIR --spec SPEC --json OUT`
 (`--standin` when that browser trusts other keys: the update it is offered must then be refused).
 
-- `--full-wake SECONDS` (with `--smoke-args '--sound --only audio-output,media-h264-sound,media-aac-sound --env
+- `--full-wake SECONDS` (with `--smoke-args '--sound --only audio-output,media-h264-sound,media-aac-sound,audio-output-repeat --env
   MOZ_LOG=AudioStream:4,cubeb:4'`) is for hearing that sound can play, which a sleeping Mac cannot show: it runs only
-  when the Mac is asleep and nothing has fully woken it or lit its display since its last sleep. It declares user
+  when the Mac is asleep and nothing has fully woken it or lit its display since its last sleep, or when it is awake and
+  idle (then its audio hardware is on, and nothing below about waking applies). It declares user
   activity for at most SECONDS (the display lights, the audio hardware comes on), runs the sound checks on digitally
   silent files, reads the volume before and after without changing it, and puts the Mac back to sleep, also if the
   runner dies (atexit).

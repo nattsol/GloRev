@@ -14,14 +14,15 @@ Phases, per draft, in order. tail/<version>/tail.json in OMB_RELEASE_HOME record
   mactest  At night, on a real Mac running the oldest macOS the release supports. Waits for the test slot inside the
            night window (OMB_MAC_WINDOW, read in the zone OMB_MAC_TZ; the tail picks the hour inside the window with the
            least display activity in the Mac's power log, OMB_MAC_PREFER until there is a record).
-           Proves the Mac is asleep and that nothing has fully woken it or lit its display since it last went to
-           sleep, then runs the headless smoke suite through tests/runner/mac_runner.py (decoy home, the test copy
+           Proves the Mac is idle: asleep, with nothing having fully woken it or lit its display since it last went to
+           sleep; or awake with its display off and no keyboard or mouse input for OMB_MAC_IDLE_MIN seconds. Then runs the headless smoke suite through tests/runner/mac_runner.py (decoy home, the test copy
            under its own bundle id, every trace removed and the removal proved). When the sound-output code changed
            since the last build tested on that Mac (release/audio-paths.txt says what counts), it also runs the silent
-           sound check: the display lights for about a minute, digitally silent files play, the volume is never
-           changed, and the Mac is put back to sleep. Any doubt (awake, woken since its last sleep, unreachable,
-           another test running, the Mac waking fully mid-run) ends the night with no result and the next night tries
-           again; OMB_MAC_STALL_NIGHTS nights in a row without a result is a notice. A failed suite, or anything left
+           sound check: digitally silent files play, the volume is never changed. A sleeping Mac is woken for it (the
+           display lights for about a minute) and put back to sleep; one that is awake keeps its display off. Any doubt
+           (awake and used lately, woken since its last sleep, unreachable) is looked at again every OMB_MAC_RECHECK_MIN
+           minutes while the window has room; a doubt that lasts, another test running, or input or a full wake mid-run
+           ends the night with no result and the next night tries again; OMB_MAC_STALL_NIGHTS nights in a row without a result is a notice. A failed suite, or anything left
            behind on the Mac, fails the release (exit 18).
            The update part (docs/UPDATES.md, "Switching updates on"): when an earlier build exists (the newest published
            release, else the newest draft that passed this test) and the updater is built, the earlier build is
@@ -53,7 +54,8 @@ OMB_MAC_WINDOW (the night window, HH:MM-HH:MM), OMB_MAC_PREFER (the slot until t
 OMB_MAC_RUNNER_ARGS (extra mac_runner.py arguments, e.g. --watch-apps; OMB_MAC_RUNNER_ARGS_FILE: the same, one
 argument per line), OMB_MAC_HOLD (a file whose presence stops
 every Mac test; default <OMB_RELEASE_HOME>/state/MAC-HOLD), OMB_MAC_SOUND (auto, always or never), OMB_MAC_LABEL
-(smoke expectations label, default omb), OMB_MAC_STALL_NIGHTS (default 4), OMB_MAC_RUNNER (the runner; for tests),
+(smoke expectations label, default omb), OMB_MAC_STALL_NIGHTS (default 4),
+OMB_MAC_IDLE_MIN (default 7200), OMB_MAC_RECHECK_MIN (default 45), OMB_MAC_RUNNER (the runner; for tests),
 OMB_SIGN_KEY_CMD, OMB_MAR_PRIMARY_KEY_CMD (prints the update key's secret-store entry), OMB_MAR_CHANNEL_ID, OMB_UPDATE_URL,
 OMB_UPDATES (auto: offer each release once the update test has passed; off: every release offers nothing),
 OMB_MAC_UPDATE_TEST (auto, or never), OMB_PUBLISH_GATE, OMB_PUBLISH, OMB_PUBLISH_REPO, OMB_PUBLISH_DIR, OMB_PUBLISH_GIT (git remote to push to),
@@ -84,7 +86,7 @@ PHASES = ['mactest', 'sign', 'publish']
 EXIT = dict(ok=0, usage=2, tool=10, mactest=18, sign=19, publish=22)
 FENCE = chr(96) * 3
 RUN_BUDGET_MIN = 60          # a night's test (copy, suite, sound check) must start this long before the window ends
-SOUND_ONLY = 'audio-output,media-h264-sound,media-aac-sound'
+SOUND_ONLY = 'audio-output,media-h264-sound,media-aac-sound,audio-output-repeat'
 
 USUAL_FIX = {
     'mactest': "The smoke suite failed on the real Mac, or the runner left something behind there. Do not publish. "
@@ -190,6 +192,8 @@ class Settings:
         self.sound = e.get('OMB_MAC_SOUND', 'auto')
         self.label = e.get('OMB_MAC_LABEL', 'omb')
         self.stall_nights = int(e.get('OMB_MAC_STALL_NIGHTS', '4'))
+        self.idle_min = int(e.get('OMB_MAC_IDLE_MIN', '7200'))
+        self.recheck_min = int(e.get('OMB_MAC_RECHECK_MIN', '45'))
         self.key_cmd = e.get('OMB_SIGN_KEY_CMD', '')
         self.mar_key_cmd = e.get('OMB_MAR_PRIMARY_KEY_CMD', '')
         self.mar_channel = e.get('OMB_MAR_CHANNEL_ID', '')
@@ -292,6 +296,20 @@ def still_asleep(events, caps):
                       f'{since[-1][2]} at {dt.datetime.fromtimestamp(since[-1][0], dt.timezone.utc):%H:%M}Z'
     return True, f'asleep since {dt.datetime.fromtimestamp(t0, dt.timezone.utc):%Y-%m-%d %H:%M}Z ({last[-1][1]}), ' \
                  'nothing woke it fully or lit its display since'
+
+
+def idle_awake(events, kvs, now, idle_min):
+    """(ok, why): awake with nobody at it. The display is off, nothing lit it and no key or mouse was touched for
+    idle_min seconds. (Awake, the idle counter can be trusted: our own connections reset it only in a dark wake.)"""
+    caps, idle = kvs.get('caps', ''), kvs.get('idle_s', '')
+    if kvs.get('display') != '0':
+        return False, f'the Mac is awake with its display on (capabilities "{caps}")'
+    if not idle.isdigit() or int(idle) < idle_min:
+        return False, f'the Mac is awake and was used {idle or "?"} s ago (an idle Mac is one unused for {idle_min} s)'
+    lit = [e[0] for e in events if e[1] == 'display_on' and now - idle_min < e[0] <= now]
+    if lit:
+        return False, f'the Mac is awake and its display was lit at {dt.datetime.fromtimestamp(lit[-1], dt.timezone.utc):%H:%M}Z'
+    return True, f'awake, display off, no input for {int(idle) // 60} minutes'
 
 
 class Activity:
@@ -617,6 +635,8 @@ class Ctx:
 PROBE = r'''
 echo "caps=$(pmset -g systemstate | sed -n 's/Current System Capabilities are: *//p')"
 echo "os=$(sw_vers -productVersion)"
+idle_ns=$(ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print $NF; exit}'); echo "idle_s=$((idle_ns / 1000000000))"
+echo "display=$(ioreg -n IODisplayWrangler | grep -o '"CurrentPowerState"=[0-9]' | tail -1 | cut -d= -f2)"
 pmset -g log | awk -v since="__SINCE__" '($1 " " $2) >= since && ($4 == "Sleep" || $4 == "Wake" || $4 == "DarkWake" || ($4 == "Notification" && /Display is turned/))' | tail -n 50000 | sed 's/^/ev=/'
 '''
 
@@ -756,23 +776,38 @@ def ph_mactest(ctx, D, force_now=False, retry=False):
             if newest != D.v or q.get(D.v, {}).get('draft') != D.draft:
                 log(f'{D.v}: a newer build was queued ({newest}: {q.get(newest, {}).get("draft")}); testing that one')
                 return 'repick'
-        # 1. still asleep? And the Mac's power log, from which the slot is chosen
-        out = ctx.mac(PROBE.replace('__SINCE__', ctx.act.since_text(s.tz(), now=s.now())), timeout=600)
-        kvs = dict(l.split('=', 1) for l in out.splitlines() if '=' in l and not l.startswith('ev='))
-        evs = [c for c in (classify(l[3:]) for l in out.splitlines() if l.startswith('ev=')) if c]
-        added = ctx.act.merge(evs)
-        night['caps'], night['os'], night['events_added'] = kvs.get('caps', ''), kvs.get('os', ''), added
-        ok, pwhy = still_asleep(ctx.act.load(), kvs.get('caps', ''))
-        night['asleep'] = pwhy
-        if not ok:
-            raise Doubt(pwhy)
+        # 1. idle? And the Mac's power log, from which the slot is chosen. A doubt is looked at again later in the window
+        while True:
+            hold_check()
+            try:
+                out = ctx.mac(PROBE.replace('__SINCE__', ctx.act.since_text(s.tz(), now=s.now())), timeout=600)
+                kvs = dict(l.split('=', 1) for l in out.splitlines() if '=' in l and not l.startswith('ev='))
+                evs = [c for c in (classify(l[3:]) for l in out.splitlines() if l.startswith('ev=')) if c]
+                night['events_added'] = night.get('events_added', 0) + ctx.act.merge(evs)
+                night['caps'], night['os'] = kvs.get('caps', ''), kvs.get('os', '')
+                awake = 'Graphics' in night['caps']
+                if awake:
+                    ok, pwhy = idle_awake(ctx.act.load(), kvs, s.now(), s.idle_min)
+                else:
+                    ok, pwhy = still_asleep(ctx.act.load(), night['caps'])
+            except Doubt as e:
+                ok, pwhy = False, str(e)
+            night['idle'] = pwhy
+            if ok:
+                night['at'] = s.now()
+                break
+            again = s.local() + dt.timedelta(minutes=s.recheck_min)
+            if force_now or again > latest:
+                raise Doubt(pwhy)
+            log(f'{D.v}: not now: {pwhy}; looking again at {again:%H:%M}')
+            s.sleep_until(again.timestamp(), hold_check)
         # 2. each part through the runner
         for part in todo:
             hold_check()
             if part == 'update':
-                res = run_update_part(ctx, D, plan, prep, key)
+                res = run_update_part(ctx, D, plan, prep, key, awake=awake)
             else:
-                res = run_part(ctx, D, part, zpath, zsha, key)
+                res = run_part(ctx, D, part, zpath, zsha, key, awake=awake)
             parts[part] = res
             D.save()
             if res['outcome'] == 'doubt':
@@ -834,13 +869,13 @@ def mactest_done(ctx, D, new):
     return True
 
 
-def run_part(ctx, D, part, zpath, zsha, key, spec=None):
+def run_part(ctx, D, part, zpath, zsha, key, spec=None, awake=False):
     s = ctx.s
     out = D.p('mac', f'{key}-{part}')
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     cmd = [sys.executable, s.runner, '--host', s.mac_host, '--put', zpath, '--sha256', zsha, '--label', s.label,
-           '--out', out, '--go', '--fake-home', '--idle-min', '99999999', '--wait-others', '0'] + s.runner_args
+           '--out', out, '--go', '--fake-home', '--idle-min', str(s.idle_min) if awake else '99999999', '--wait-others', '0'] + s.runner_args
     if part == 'headless':
         cmd += ['--sandbox-logging', '--smoke-args', '--env MOZ_LOG=timestamp,cubeb:4']
     elif part == 'sound':
@@ -906,7 +941,7 @@ def run_part(ctx, D, part, zpath, zsha, key, spec=None):
         res.update(outcome='failed', trace=True, why=f'the runner left something on the Mac: {res.get("left")}', evidence=[rj])
         return res
     if steps.get('smoke', {}).get('stopped_because_the_mac_woke'):
-        res.update(outcome='interrupted', why='the Mac woke fully during the test; the run stopped and cleaned up')
+        res.update(outcome='interrupted', why='the Mac woke fully or was used during the test; the run stopped and cleaned up')
         return res
     if rc == 0 and m.get('smoke_rc') == 0:
         if part == 'sound' and 'full-wake' not in steps:
@@ -1096,7 +1131,7 @@ def release_mar_unsigned(ctx, D, t, info, channel):
     return out
 
 
-def run_update_part(ctx, D, plan, prep, key):
+def run_update_part(ctx, D, plan, prep, key, awake=False):
     """Sign this draft's test update with the primary key, run the update test through the runner, then remove the
     signed test file (its sha256 stays in the record)."""
     s = ctx.s
@@ -1126,7 +1161,7 @@ def run_update_part(ctx, D, plan, prep, key):
     sp = os.path.join(d, 'spec.json')
     save_json(sp, spec)
     try:
-        res = run_part(ctx, D, 'update', plan['from']['zip'], plan['from']['zip_sha256'], key, spec=sp)
+        res = run_part(ctx, D, 'update', plan['from']['zip'], plan['from']['zip_sha256'], key, spec=sp, awake=awake)
     finally:
         if os.path.exists(signed):
             os.remove(signed)

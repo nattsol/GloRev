@@ -30,7 +30,7 @@
               queued for the tail
 
 "tail" (release/tail.py, run nightly by a timer) takes each queued draft the rest of the way, unattended:
-mactest (overnight, the smoke suite on a real old Mac while it is asleep, plus a silent sound check when
+mactest (overnight, the smoke suite on a real old Mac while it is idle, plus a silent sound check when
 the sound-output code changed, and the update test from the newest published release), sign (the signed complete
 update once updates are on, SHA256SUMS and its minisign signature, the keys held in memory only), and publish
 (switched off until OMB_PUBLISH=1: until then it writes PUBLISH-PLAN.md and stops; OMB_PUBLISH_GATE checks the commit
@@ -1097,7 +1097,7 @@ class Run:
             'The rest runs nightly through release/release.py tail (docs/UPKEEP.md):', '',
             ("0. The patch series was carried to this release: CARRY-AUDIT.md lists every change to what the patches do "
              "(only in the files that were in conflict).\n" if self.meta.get('carry') else '') +
-            '1. mactest: on the next night, while the test Mac is asleep, the smoke suite runs on it headless '
+            '1. mactest: on the next night, while the test Mac is idle, the smoke suite runs on it headless '
             '(and the silent sound check when the sound-output code changed). It fills the "Tested on a real Mac" line '
             'of NOTES.md.',
             f'   zip tested: {main[0] if main else "(none)"}', f'   sha256: {sha}',

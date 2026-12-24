@@ -489,8 +489,9 @@ ctx.resume().catch(() => {});
 const step = () => {
   const ms = performance.now() - t0;
   if (ctx.currentTime > 0.5) {
+    // never read ctx.outputLatency here: on Linux with PulseAudio that read can deadlock stock Firefox (153.9.0esr)
     const r = {state: ctx.state, currentTime: ctx.currentTime, sampleRate: ctx.sampleRate, baseLatency: ctx.baseLatency,
-               outputLatency: ctx.outputLatency, ms: Math.round(ms)};
+               ms: Math.round(ms)};
     ctx.close().catch(() => {});
     resolve(r);
   } else if (ms > 15000) {
@@ -509,6 +510,11 @@ def check_audio_output(run):
     checks may never open."""
     run.m.execute("""Services.prefs.setIntPref("media.autoplay.default", 0);
                      Services.prefs.setBoolPref("media.autoplay.block-webaudio", false);""", context="chrome")
+    caps = run.launcher.system_caps() if hasattr(run.launcher, "system_caps") else None
+    if caps is not None and "Audio" not in caps:
+        # A Mac asleep, woken in the dark: its audio hardware is off. A stream opened now waits on CoreAudio, for
+        # seconds or minutes, and says nothing about the build. The sound check runs with the hardware on.
+        return "skip", "no audio hardware while the Mac sleeps (%s)" % caps, {"system_caps": caps}
     run.m.navigate(BLANK)
     r = run.m.execute_async(AUDIO_OUT_JS, timeout=40)
     if r.get("error"):
@@ -518,17 +524,26 @@ def check_audio_output(run):
             r["browser_log_tail"] = run.launcher.browser_log(tail=6000)
         except Exception:
             pass
-        caps = run.launcher.system_caps() if hasattr(run.launcher, "system_caps") else None
         r["system_caps"] = caps
-        if caps is not None and "Audio" not in caps:
-            # A sleeping Mac woken in the dark has no audio hardware: nothing can start. The tab still answering
-            # is what this run can show; a frozen tab is caught after the check.
-            return "skip", "no audio hardware while the Mac sleeps (%s): output could not start; the page kept " \
-                "answering" % caps, r
         return "fail", "audio output did not start: clock at %.2f s after 15 s (state %s)" % (
             r.get("currentTime") or 0, r.get("state")), r
     return "pass", "audio output runs: clock %.2f s after %d ms at %d Hz (silence)" % (
         r["currentTime"], r["ms"], r.get("sampleRate") or 0), r
+
+
+def check_audio_repeat(run, rounds=12):
+    """Sound output opened in one new tab after another (each a page of its own, most in a content process of their own): a
+    stream that starts once and hangs now and then would not show in a single try. The tabs are silent, as in
+    check_audio_output, and stay open until the browser quits."""
+    times = []
+    for i in range(rounds):
+        run.m.new_tab()
+        status, detail, r = check_audio_output(run)
+        if status != "pass":
+            return status, "tab %d of %d: %s" % (i + 1, rounds, detail), {"tabs_ms": times, "last": r}
+        times.append(r["ms"])
+    return "pass", "%d tabs in a row opened sound output, slowest %d ms (silence)" % (rounds, max(times)), \
+        {"tabs_ms": times}
 
 
 WEBGL_JS = r"""
@@ -1001,5 +1016,6 @@ WINDOWED = [
 SOUND = [
     ("media-h264-sound", check_h264_sound),
     ("media-aac-sound", check_aac_sound),
+    ("audio-output-repeat", check_audio_repeat),
 ]
 # clean-quit and no-crashes are run by the runner after everything else

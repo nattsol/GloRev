@@ -121,7 +121,7 @@ updates it to the 10.9 package's update, so that change is what gets tested.
 
 Updates are switched on by a test, not by hand. The release tail (`release/tail.py`) runs it in the night slot on a
 2010 iMac on OS X 10.10.5, under the same rules as the smoke suite (`tests/runner/mac_runner.py`: only while the Mac
-is asleep, the test copy under its own bundle id and a decoy home folder, everything in `/tmp`, and afterwards the
+is idle, the test copy under its own bundle id and a decoy home folder, everything in `/tmp`, and afterwards the
 proof that the Mac is as it was), with the test itself in `tests/update/update_test.py`:
 
 1. The earlier build (the newest published release) is installed from its 10.10 package.

@@ -155,22 +155,25 @@ with nothing to do sends nothing, and a release held because publishing is off i
 ### The test on a real Mac (mactest)
 
 The test Mac is a 2010 iMac on OS X 10.10.5, the oldest macOS we support. It holds none of the project's signing keys
-and is sent none: it gets the build under test and the test suite. Tests run only while it is idle and asleep, and
-leave nothing behind:
+and is sent none: it gets the build under test and the test suite. Tests run only while it is idle (asleep, or awake
+and unused for two hours with its display off), and leave nothing behind:
 
 - **When.** Inside a night window (OMB_MAC_WINDOW), at a one-hour slot: the tail picks the hour inside the window
   with the least display activity in the Mac's power log. release/release.py tail --slot shows tonight's slot and why. One try per night.
-- **Only while it is idle.** The Mac must be asleep (pmset -g systemstate shows no Graphics) and nothing may
-  have fully woken it or lit its display since it last went to sleep. The idle counter is never used to decide this:
-  our own connection resets it.
-- **Any doubt means no run that night**, and the next night tries again: the Mac awake, woken since it last slept,
-  unreachable, busy, another test browser running, the build not copying cleanly, or the Mac waking fully during
+- **Only while it is idle.** Asleep (pmset -g systemstate shows no Graphics), with nothing having fully woken it or lit
+  its display since it last went to sleep; the idle counter says nothing then, because our own connection resets it. Or
+  awake, with its display off and no keyboard or mouse input for OMB_MAC_IDLE_MIN seconds (7200): a Mac whose sleep is
+  switched off, or that a scheduled power-on woke, stays like that for days. A watcher on the Mac then stops the test
+  within about a second of any input.
+- **Any doubt means no run that night**, and the next night tries again: the Mac busy, another test browser running, the build not copying cleanly, or the Mac waking fully during
   the run (the runner stops within 15 seconds and cleans up). OMB_MAC_STALL_NIGHTS nights in a row (4) without a result
   send the event mactest-stalled.
 - **The headless suite**: tests/runner/mac_runner.py with a decoy home folder, the test copy under its own bundle id,
   the installed browsers recorded before and after (OMB_MAC_RUNNER_ARGS), and every file the run made removed, then a
   second record compared with the first to prove it. Nothing is installed and nothing outside the run's own folder in
   /tmp is written.
+- **Not idle at the slot**: the Mac used lately, woken since it last slept, or not answering is looked at again every
+  OMB_MAC_RECHECK_MIN minutes (45) while the window still has an hour left.
 - **The sound check**, only when the sound-output code changed since the last build that passed it on that Mac. It
   counts as changed when, between the two builds: Mozilla changed a file on the path in release/audio-paths.txt (cubeb,
   CoreAudio, AudioIPC and the mio event loop it waits on, the audio stream and graph driver code, the macOS content
@@ -179,7 +182,9 @@ leave nothing behind:
   changed a sound-related line; or the comparison could not be made (no record, a Mozilla tag that cannot be fetched),
   since a doubt counts as a change. Over ESR 153's ten point releases, Mozilla's changes alone would have called for
   it three times (153.1, 153.2 and 153.9; measured with this rule). It plays only digitally silent files, never changes
-  the volume, and puts the Mac back to sleep. OMB_MAC_SOUND=always or never overrides the rule.
+  the volume, and puts a Mac it woke back to sleep. Sound is checked only with the audio hardware on:
+  in a dark wake ("CPU Network") it is off, CoreAudio can keep a caller waiting for a minute or more, and the headless
+  suite skips its audio-output check. OMB_MAC_SOUND=always or never overrides the rule.
 - **A failed suite, or anything left behind on the Mac, stops the release** (exit 18): FAILED.md names the records.
   Anything left behind also sets the hold below, so nothing more runs on that Mac until someone has looked.
 - **The hold.** While the file OMB_MAC_HOLD exists (its text says why), no test touches the Mac. Removing it is the
@@ -191,8 +196,8 @@ What each kind of night does on the Mac:
 |:--|:--|:--|
 | Nothing queued (most nights) | nothing | nothing |
 | No run (any doubt) | one read-only check over ssh, which wakes the Mac with its display off for about a minute | nothing on screen |
-| Headless test | the Mac woken with its display off for about 15 to 30 minutes: the build copied in, the suite run without windows, everything removed | nothing on screen. If the Mac wakes fully, the run stops and cleans up within seconds |
-| Sound check (only when the sound code changed) | the same, then the Mac fully awake for about a minute | the display lights for about a minute, with no sound and the volume unchanged; then the Mac sleeps again |
+| Headless test | the Mac, its display off, for about 15 to 30 minutes: the build copied in, the suite run without windows, everything removed | nothing on screen. If the Mac wakes fully, the run stops and cleans up within seconds |
+| Sound check (only when the sound code changed) | the same, then the Mac fully awake for about a minute | on a Mac that was asleep the display lights for about a minute, then it sleeps again; on one that was awake nothing. No sound either way, and the volume unchanged |
 
 ### Signing (sign)
 

@@ -326,10 +326,13 @@ class Phases(unittest.TestCase):
                        OMB_PUBLISH_DIR='', OMB_PUBLISH_REPO='', OMB_PUBLISH_GIT='', FAKE_HEADLESS='pass', FAKE_SOUND='pass')
         self.env.__enter__()
         self.caps = 'CPU Network'
+        self.idle, self.looks = [(0, 0)], 0      # (seconds without input, display power) per look at the Mac; the last stays
         test = self
 
         def fake_mac(ctx_self, script, timeout=300):
-            return f'caps={test.caps}\nos=10.10.5\n' + ''.join('ev=' + l + '\n' for l in PMSET.splitlines())
+            test.looks += 1
+            idle, disp = test.idle.pop(0) if len(test.idle) > 1 else test.idle[0]
+            return f'caps={test.caps}\nos=10.10.5\nidle_s={idle}\ndisplay={disp}\n' + ''.join('ev=' + l + '\n' for l in PMSET.splitlines())
         self._orig = tail.Ctx.mac
         tail.Ctx.mac = fake_mac
         # a repository for the audio decision: the tested build is this commit, so only "no record" makes sound needed
@@ -511,7 +514,21 @@ class Phases(unittest.TestCase):
         self.assertEqual(tail.run_tail(self.cfg), 0)
         self.assertEqual(self.runs(), [])
         D = tail.Draft(tail.Ctx(self.cfg), '153.9.0esr')
-        self.assertIn('awake', D.rec['phases']['mactest']['nights'][-1]['why'])
+        n = D.rec['phases']['mactest']['nights'][-1]
+        self.assertIn('awake', n['why'])
+        self.assertEqual(self.looks, 3)       # 02:05, 02:50 and 03:35; 04:20 leaves no hour for the test
+
+    def test_awake_but_idle_mac_is_tested(self):
+        self.seed_sound()
+        self.caps, self.idle = 'CPU Graphics Audio Network', [(90000, 0)]
+        self.assertEqual(tail.run_tail(self.cfg), 0)
+        self.assertEqual(self.runs(), ['headless pass'])
+
+    def test_awake_and_used_waits_for_a_quiet_hour(self):
+        self.seed_sound()
+        self.caps, self.idle = 'CPU Graphics Audio Network', [(30, 4), (2700, 0), (7300, 0)]
+        self.assertEqual(tail.run_tail(self.cfg), 0)
+        self.assertEqual((self.looks, self.runs()), (3, ['headless pass']))
 
     def test_hold_file_stops_it(self):
         open(os.path.join(self.home, 'state', 'MAC-HOLD'), 'w').write('paused for the week')
