@@ -34,17 +34,17 @@ How to tell it works: about:config on a new profile shows each value as
   unwanted.html) open as about:blocked. Static check: the file is in browser/omni.ja at
   defaults/preferences/00-hardening.js.
 ---
- browser/app/profile/00-hardening.js   | 55 ++++++++++++++++++++
+ browser/app/profile/00-hardening.js   | 59 ++++++++++++++++++++
  browser/installer/package-manifest.in |  1 +
  browser/moz.build                     |  3 ++
- 3 files changed, 59 insertions(+)
+ 3 files changed, 63 insertions(+)
 
 diff --git a/browser/app/profile/00-hardening.js b/browser/app/profile/00-hardening.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..1e94d12585241490a2aba0d423745a363e4bd621
+index 0000000000000000000000000000000000000000..b725d5042565d995f1ab08163cd647ecd067c211
 --- /dev/null
 +++ b/browser/app/profile/00-hardening.js
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,59 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -100,6 +100,10 @@ index 0000000000000000000000000000000000000000..1e94d12585241490a2aba0d423745a36
 +pref("browser.newtabpage.activity-stream.unifiedAds.spocs.enabled", false);
 +pref("browser.topsites.contile.enabled", false);
 +pref("browser.urlbar.suggest.quicksuggest.sponsored", false, locked);
++
++// No usage data is uploaded (docs/SERVICES.md), so no notice about it is due.
++// Left at its default, start-up waits for a notice this build does not have.
++pref("datareporting.policy.dataSubmissionEnabled", false);
 diff --git a/browser/installer/package-manifest.in b/browser/installer/package-manifest.in
 index a8828834cf42f5e86d40d49a69ddd0311bccf6e4..04a9bb5a68a36207790a7d01cb68d255d6044605 100644
 --- a/browser/installer/package-manifest.in

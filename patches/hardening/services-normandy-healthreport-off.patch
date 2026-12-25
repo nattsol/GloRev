@@ -13,7 +13,11 @@ What: browser/moz.configure implies MOZ_SERVICES_HEALTHREPORT and MOZ_NORMANDY
   built, and the "Firefox Data Collection and Use" checkboxes in Settings,
   which did nothing in our build (upload is compiled out), are not shown.
   app.shield.optoutstudies.enabled defaults to false. Downgrade protection
-  (MOZ_BLOCK_PROFILE_DOWNGRADE) stays on.
+  (MOZ_BLOCK_PROFILE_DOWNGRADE) stays on. Normandy.init is also what starts
+  Nimbus (ExperimentAPI.init), and the New Tab and home pages wait for Nimbus's
+  feature values: without Normandy they stay blank. BrowserComponents.manifest
+  therefore starts Nimbus itself when Normandy is off. It fetches and enrolls
+  nothing: studies and rollouts are both off by preference.
 Why an old macOS needs it: it does not. docs/SERVICES.md says Normandy,
   studies and the health report are off; with them compiled in, only
   preferences kept them off.
@@ -25,8 +29,22 @@ Security-relevant: yes. Mozilla can no longer change settings in installed
 How to tell it works: tests/services/check_services.py passes "telemetry
   upload off (MOZ_TELEMETRY_REPORTING, MOZ_DATA_REPORTING)": AppConstants in
   omni.ja has MOZ_NORMANDY false and MOZ_DATA_REPORTING false. about:studies
-  does not open.
+  does not open. tests/smoke check new-tab passes.
 ---
+diff --git a/browser/components/BrowserComponents.manifest b/browser/components/BrowserComponents.manifest
+index 8edb9fe210475800cb7159165d4b210f11bfab07..4c2691c356bd64db994d927cc58e80e6c3fca41f 100644
+--- a/browser/components/BrowserComponents.manifest
++++ b/browser/components/BrowserComponents.manifest
+@@ -16,6 +16,9 @@ category browser-before-ui-startup resource:///modules/sessionstore/SessionStore
+ category browser-before-ui-startup resource:///modules/BuiltInThemes.sys.mjs BuiltInThemes.maybeInstallActiveBuiltInTheme
+ #ifdef MOZ_NORMANDY
+ category browser-before-ui-startup resource://normandy/Normandy.sys.mjs Normandy.init
++#else
++# Normandy.init starts Nimbus, whose feature values the New Tab and home pages wait for: without it both stay blank.
++category browser-before-ui-startup resource://nimbus/ExperimentAPI.sys.mjs ExperimentAPI.init
+ #endif
+ category browser-before-ui-startup moz-src:///browser/components/privatebrowsing/ResetPBMPanel.sys.mjs ResetPBMPanel.init
+ category browser-before-ui-startup resource:///modules/AboutHomeStartupCache.sys.mjs AboutHomeStartupCache.init
 diff --git a/browser/moz.configure b/browser/moz.configure
 index 455681ef90f002177449846ba67b3b065c5d8a9d..5a4d0820a0552a574f25270c53dfd725a60f3d66 100644
 --- a/browser/moz.configure

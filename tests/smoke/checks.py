@@ -546,6 +546,33 @@ def check_audio_repeat(run, rounds=12):
         {"tabs_ms": times}
 
 
+NEWTAB_JS = """
+const root = document.getElementById("root");
+return {blocks: root ? root.childElementCount : -1,
+        search: !!document.querySelector(".search-wrapper, content-search-handoff-ui"),
+        sites: !!document.querySelector(".top-sites, .top-sites-list, .top-site-outer")};
+"""
+
+
+def check_new_tab(run):
+    """The New Tab page and the home page (what a first window shows) draw their search box and shortcuts. Their content
+    comes from services started with the browser: when one is missing the page opens, passes for loaded, and is blank."""
+    out = {}
+    for url in ("about:newtab", "about:home"):
+        run.m.navigate(url)
+        end, r = time.monotonic() + 45, {}
+        while time.monotonic() < end:
+            r = run.m.execute(NEWTAB_JS)
+            if r.get("blocks", 0) > 0 and r.get("search") and r.get("sites"):
+                break
+            time.sleep(1)
+        out[url] = r
+    bad = [u for u, r in out.items() if not (r.get("blocks", 0) > 0 and r.get("search") and r.get("sites"))]
+    if bad:
+        return "fail", "blank or incomplete: %s" % ", ".join("%s %s" % (u, json.dumps(out[u])) for u in bad), out
+    return "pass", "New Tab and home draw the search box and shortcuts", out
+
+
 WEBGL_JS = r"""
 const out = {};
 for (const kind of ["webgl", "webgl2"]) {
@@ -1000,6 +1027,7 @@ HEADLESS = [
     ("safebrowsing-builtin", check_safebrowsing_builtin),
     ("safebrowsing-google", check_safebrowsing_google),
     ("services-defaults", check_services_defaults),
+    ("new-tab", check_new_tab),
     ("extension-unsigned-refused", check_extension_unsigned),
     ("extension-signed-installs", check_extension_signed),
     ("memory", check_memory),

@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Fri, 25 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Load CoreMedia and CoreVideo before the video encoder uses
+ them
+
+What: AppleEncoderModule::CreateVideoEncoder links VideoToolbox, CoreMedia and
+  CoreVideo (compat/0017's run-time linkers) before it makes an encoder, and
+  the three linkers take a lock, since an encoder can be made off the main
+  thread.
+Why: compat/0017 reaches CoreMedia and CoreVideo through function pointers
+  that only AppleDecoderModule::Init() filled in. A process that encodes
+  video without having decoded any (WhatsApp Web, some video calls) called
+  through null pointers and its tab crashed ("CFHash() called with NULL").
+OS-Range: all
+Origin: Momiji, 16ed37e41e2c3bf895c6045923372136e7cdab9a (in its release
+  v153.9.0-2.esr-mj, after the release compat/ is taken from), unchanged.
+  Read in full 2026-12-25.
+Security: Low. A null-pointer crash in a content process is gone; no new
+  input is parsed.
+Test: the build compiles; H.264 playback still passes in the smoke suite. A
+  page that starts a WebCodecs or WebRTC H.264 encoder keeps its tab.
+In the series: until compat/ is imported from a Momiji release that has it.
+---
+diff --git a/dom/media/platforms/apple/AppleCMLinker.cpp b/dom/media/platforms/apple/AppleCMLinker.cpp
+index fd1c069f5aa57e6de8ad3406fabee0ee7f5c4fcd..0ae7dcdc1e9426c48a2c7ea5a285c613f353f47e 100644
+--- a/dom/media/platforms/apple/AppleCMLinker.cpp
++++ b/dom/media/platforms/apple/AppleCMLinker.cpp
+@@ -9,6 +9,7 @@
+ #include "AppleCMLinker.h"
+ #include "MainThreadUtils.h"
+ #include "PlatformDecoderModule.h"
++#include "mozilla/StaticMutex.h"
+ #include "nsDebug.h"
+ 
+ #define LOG(...) MOZ_LOG(sPDMLog, mozilla::LogLevel::Debug, (__VA_ARGS__))
+@@ -21,6 +22,8 @@ AppleCMLinker::sLinkStatus = LinkStatus_INIT;
+ void* AppleCMLinker::sLink = nullptr;
+ nsrefcnt AppleCMLinker::sRefCount = 0;
+ 
++static StaticMutex sCMLinkMutex MOZ_UNANNOTATED;
++
+ #define LINK_FUNC(func) typeof(func) func;
+ #include "AppleCMFunctions.h"
+ #undef LINK_FUNC
+@@ -29,9 +32,7 @@ nsrefcnt AppleCMLinker::sRefCount = 0;
+ AppleCMLinker::Link()
+ {
+   // Bump our reference count every time we're called.
+-  // Add a lock or change the thread assertion if
+-  // you need to call this off the main thread.
+-  MOZ_ASSERT(NS_IsMainThread());
++  StaticMutexAutoLock lock(sCMLinkMutex);
+   ++sRefCount;
+ 
+   if (sLinkStatus) {
+@@ -68,7 +69,7 @@ fail:
+ /* static */ void
+ AppleCMLinker::Unlink()
+ {
+-  MOZ_ASSERT(NS_IsMainThread());
++  sCMLinkMutex.AssertCurrentThreadOwns();
+   MOZ_ASSERT(sRefCount > 0, "Unbalanced Unlink()");
+   --sRefCount;
+   if (sLink && sRefCount < 1) {
+diff --git a/dom/media/platforms/apple/AppleCVLinker.cpp b/dom/media/platforms/apple/AppleCVLinker.cpp
+index e61dd02e752c279ffa16001dadf75bff7d97ad0a..0e5fc1eef9eb5ca557797577cdd9a965baaf402f 100644
+--- a/dom/media/platforms/apple/AppleCVLinker.cpp
++++ b/dom/media/platforms/apple/AppleCVLinker.cpp
+@@ -9,6 +9,7 @@
+ #include "AppleCVLinker.h"
+ #include "MainThreadUtils.h"
+ #include "PlatformDecoderModule.h"
++#include "mozilla/StaticMutex.h"
+ #include "nsDebug.h"
+ 
+ #define LOG(...) MOZ_LOG(sPDMLog, mozilla::LogLevel::Debug, (__VA_ARGS__))
+@@ -34,13 +35,13 @@ AppleCVLinker::sLinkStatus = LinkStatus_INIT;
+ void* AppleCVLinker::sLink = nullptr;
+ nsrefcnt AppleCVLinker::sRefCount = 0;
+ 
++static StaticMutex sCVLinkMutex MOZ_UNANNOTATED;
++
+ /* static */ bool
+ AppleCVLinker::Link()
+ {
+   // Bump our reference count every time we're called.
+-  // Add a lock or change the thread assertion if
+-  // you need to call this off the main thread.
+-  MOZ_ASSERT(NS_IsMainThread());
++  StaticMutexAutoLock lock(sCVLinkMutex);
+   ++sRefCount;
+ 
+   if (sLinkStatus) {
+@@ -93,7 +94,7 @@ fail:
+ /* static */ void
+ AppleCVLinker::Unlink()
+ {
+-  MOZ_ASSERT(NS_IsMainThread());
++  sCVLinkMutex.AssertCurrentThreadOwns();
+   MOZ_ASSERT(sRefCount > 0, "Unbalanced Unlink()");
+   --sRefCount;
+   if (sLink && sRefCount < 1) {
+diff --git a/dom/media/platforms/apple/AppleEncoderModule.cpp b/dom/media/platforms/apple/AppleEncoderModule.cpp
+index 6938ba4a4a33e3935c1aa776cac1e376547848bc..589b927da3ea60e5fbd84e82f4d966b61fdc72e6 100644
+--- a/dom/media/platforms/apple/AppleEncoderModule.cpp
++++ b/dom/media/platforms/apple/AppleEncoderModule.cpp
+@@ -10,6 +10,8 @@
+ 
+ using mozilla::media::EncodeSupport;
+ using mozilla::media::EncodeSupportSet;
++#include "AppleCMLinker.h"
++#include "AppleCVLinker.h"
+ #include "AppleVTLinker.h"
+ 
+ namespace mozilla {
+@@ -46,8 +48,12 @@ EncodeSupportSet AppleEncoderModule::Supports(
+ 
+ already_AddRefed<MediaDataEncoder> AppleEncoderModule::CreateVideoEncoder(
+     const EncoderConfig& aConfig, const RefPtr<TaskQueue>& aTaskQueue) const {
+-  if (!AppleVTLinker::Link()) {
+-    NS_WARNING("Failed to link VideoToolbox framework for encoder");
++  // The encoder calls CoreMedia/CoreVideo through the linker pointers, which
++  // are only set by AppleDecoderModule::Init() in processes that decode.
++  static const bool sLinked = AppleVTLinker::Link() && AppleCMLinker::Link() &&
++                              AppleCVLinker::Link();
++  if (!sLinked) {
++    NS_WARNING("Failed to link Apple media frameworks for encoder");
+     return nullptr;
+   }
+   RefPtr<MediaDataEncoder> encoder(new AppleVTEncoder(aConfig, aTaskQueue));
+diff --git a/dom/media/platforms/apple/AppleVTLinker.cpp b/dom/media/platforms/apple/AppleVTLinker.cpp
+index 4ba0c88f30ed37e261a1b4e53baa1dd4d9909f38..8dfcf212715e6748d49b813f8ec4a7a9ae276948 100644
+--- a/dom/media/platforms/apple/AppleVTLinker.cpp
++++ b/dom/media/platforms/apple/AppleVTLinker.cpp
+@@ -9,6 +9,7 @@
+ #include "AppleVTLinker.h"
+ #include "PlatformDecoderModule.h"
+ #include "mozilla/ArrayUtils.h"
++#include "mozilla/StaticMutex.h"
+ #include "nsDebug.h"
+ 
+ #define LOG(...) MOZ_LOG(sPDMLog, mozilla::LogLevel::Debug, (__VA_ARGS__))
+@@ -19,6 +20,9 @@ AppleVTLinker::LinkStatus
+ AppleVTLinker::sLinkStatus = LinkStatus_INIT;
+ 
+ void* AppleVTLinker::sLink = nullptr;
++
++static StaticMutex sVTLinkMutex MOZ_UNANNOTATED;
++
+ CFStringRef AppleVTLinker::skPropEnableHWAccel_Decode = nullptr;
+ CFStringRef AppleVTLinker::skPropUsingHWAccel_Decode = nullptr;
+ CFStringRef AppleVTLinker::skPropUsingAsyncComp_Decode = nullptr;
+@@ -52,6 +56,7 @@ CFStringRef AppleVTLinker::skPropCompTransferFunction = nullptr;
+ /* static */ bool
+ AppleVTLinker::Link()
+ {
++  StaticMutexAutoLock lock(sVTLinkMutex);
+   if (sLinkStatus) {
+     return sLinkStatus == LinkStatus_SUCCEEDED;
+   }
+@@ -151,6 +156,7 @@ fail:
+ /* static */ void
+ AppleVTLinker::Unlink()
+ {
++  sVTLinkMutex.AssertCurrentThreadOwns();
+   if (sLink) {
+     LOG("Unlinking VideoToolbox framework.");
+ #define LINK_FUNC(func)                                                   \

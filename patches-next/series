@@ -32,6 +32,7 @@ ours/0008-build-folder-out-of-app-files.patch
 ours/0009-updater-helper-install-log-before-10.11.patch
 ours/0010-dmg-install-no-elevated-copy.patch
 ours/0011-updater-xpc-before-10.12.patch
+ours/0012-video-encoder-media-frameworks.patch
 hardening/sandbox-01-policies-old-macos.patch
 hardening/sandbox-02-off-before-10.9.patch
 hardening/sandbox-03-audio-remoting-wakeup-before-10.13.patch

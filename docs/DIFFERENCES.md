@@ -71,6 +71,7 @@ patch in `ours/`.
 | ours/0008-build-folder-out-of-app-files.patch | about:buildconfig names the build folder /omb/w wherever the build ran; a generated file names its inputs relative to the source | Two builds of one release in different folders give the same bytes (PROVENANCE.md, "Reproducibility") |
 | ours/0009-updater-helper-install-log-before-10.11.patch | When installing the update helper fails, the browser logs it with NSLog on OS X 10.9 and 10.10 and with os_log from 10.11 on | 10.9 and 10.10 have no os_log: the call would crash the browser where it should show the "download the new version" notice (UPDATES.md, section 4) |
 | ours/0010-dmg-install-no-elevated-copy.patch | A copy started from a disk image that cannot be copied into Applications shows Firefox's "install failed" dialog instead of asking for an administrator password; Mozilla's disk-image install helper is left out of the app | The elevated copy carried from Momiji calls a function Firefox has renamed (it did not compile with the updater built), and 153.9.0esr's updater no longer does that copy, so the password would be asked for nothing. Nothing starts the helper, and it needs macOS 10.12 (the static check fails 10.10 and 10.11 on it) |
+| ours/0012-video-encoder-media-frameworks.patch | CoreMedia and CoreVideo are loaded before the video encoder uses them | Without it a page that encodes video (WhatsApp Web, some video calls) crashes its tab. Momiji's fix, newer than the release compat/ comes from |
 
 The series carried ahead for 153.10.0esr (`patches-next/`, docs/UPKEEP.md) adds one more,
 `ours/0011-updater-xpc-before-10.12.patch`: Mozilla's new updater helper code after 153.9.0esr links to a symbol that
@@ -88,7 +89,7 @@ Written and kept by the sandbox and services work; their headers and [SERVICES.m
 | hardening/sandbox-02-off-before-10.9.patch | Sandbox off only on 10.7 and 10.8, where Mozilla never shipped policies |
 | hardening/sandbox-03-audio-remoting-wakeup-before-10.13.patch | Audio played for sandboxed pages works on 10.12 and earlier: the event-loop library under Firefox's audio remoting registers its wake-up event once on macOS, as it did until July 2026 |
 | hardening/services-default-prefs.patch | Stock protections as default preferences |
-| hardening/services-normandy-healthreport-off.patch | Normandy and the health report compiled out, and with them Mozilla's data-reporting code (MOZ_DATA_REPORTING) |
+| hardening/services-normandy-healthreport-off.patch | Normandy and the health report compiled out, and with them Mozilla's data-reporting code (MOZ_DATA_REPORTING); Nimbus, which Normandy starts in Firefox, is started without it, because New Tab waits for it |
 | hardening/services-mar-certs-pem.patch | The updater trusts our signing certificates, not Mozilla's |
 | hardening/services-mar-certs.patch | Our two update-signing certificates (public halves; written by `update/make-mar-keys.sh`) |
 | hardening/services-update-url.patch | Configurable update address |

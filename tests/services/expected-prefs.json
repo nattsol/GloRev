@@ -1,6 +1,10 @@
 {
  "about": "Default preferences our build ships (docs/SERVICES.md), checked live by smoke/smoke.py services-defaults: each name maps to [expected default value, expected locked]. A user value set on the test profile fails the check too. asrouter_providers_off lists message providers that must be disabled.",
  "prefs": {
+  "datareporting.policy.dataSubmissionEnabled": [
+   false,
+   false
+  ],
   "devtools.chrome.enabled": [
    false,
    false

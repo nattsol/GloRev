@@ -10,6 +10,7 @@ any input below means reading what changed in it, all of it, before it enters th
 | Input | What we use | Pinned at | Read in full? | By whom, when |
 |:--|:--|:--|:--|:--|
 | Momiji's old-Mac changes | `patches/compat/` (20 patches), and `patches/excluded/` for reference | `v153.9.0-1.esr-mj` = `9dbe8be31f32593fce1c72b5d41ae1042067013f`, github.com/aobaharuki2005/firefox | Yes: all 11 commits, every line (338 files) | The maintainers, 2026-12-17, and again while splitting it into these patches |
+| One later Momiji fix | `ours/0012` (video encoder) | `16ed37e41e2c3bf895c6045923372136e7cdab9a`, same repository | Yes, every line | The maintainers, 2026-12-25 |
 | The variable-font code inside Momiji's changes | `compat/0011` (`gfx/2d/LegacyMacFont.cpp` and its callers), Momiji pull request #55 | as above | Yes | as above; it is the one new parser of web content in the series, so it is read again on every change |
 | macports-legacy-support | `libMacportsLegacySystem.B.dylib`, linked into the binaries that call functions OS X 10.10 lacks | `v1.5.2` = `f89c155cbc2ca8714e4ada66c11b222353e8d87a`, github.com/macports/macports-legacy-support | The functions our binaries can bind: yes (below). The rest of the library: no, and no build of ours binds it | 2026-12-17 |
 | Rust's standard library, rebuilt for the Core 2 instruction set | Linked into every Rust crate | The Rust release Mozilla's toolchain ships (build/locks) | Not ours to read: it is the Rust project's source, compiled unchanged by our recipe | PROVENANCE.md |

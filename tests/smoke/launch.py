@@ -32,7 +32,6 @@ TEST_PREFS = {
     "toolkit.startup.max_resumed_crashes": -1,
     "browser.tabs.warnOnClose": False,
     "browser.warnOnQuit": False,
-    "datareporting.policy.dataSubmissionEnabled": False,   # no telemetry upload from a test profile
     "toolkit.telemetry.reportingpolicy.firstRun": False,
     "app.update.disabledForTesting": True,          # no update download during a test
     # downloads land in the work folder without a prompt

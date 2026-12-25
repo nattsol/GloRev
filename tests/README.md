@@ -130,6 +130,7 @@ removes the folder afterwards. Headless by default: nothing appears on screen.
 | safebrowsing-builtin | Firefox's built-in test pages are blocked |
 | safebrowsing-google | Google's phishing, malware and unwanted-software test pages are blocked (needs a Safe Browsing key; ESR 153 updates through Safe Browsing v5) |
 | services-defaults | the default preferences our build ships (`services/expected-prefs.json`, docs/SERVICES.md): value, not user-set, lock state; message providers off |
+| new-tab | the New Tab page and the home page draw their search box and shortcuts (a missing start-up service leaves them blank) |
 | extension-unsigned-refused | an unsigned extension is refused |
 | extension-signed-installs | a signed extension from addons.mozilla.org installs, then is removed |
 | memory | memory with five busy tabs stays under `--memory-budget` MB (default 2000). Judged by the browser's own count where it is a real size; on OS X 10.10 it is not (every process reports the same figure), so by each process's own memory as `top` and Activity Monitor give it. |
