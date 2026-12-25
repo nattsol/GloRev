@@ -86,7 +86,7 @@ PHASES = ['mactest', 'sign', 'publish']
 EXIT = dict(ok=0, usage=2, tool=10, mactest=18, sign=19, publish=22)
 FENCE = chr(96) * 3
 RUN_BUDGET_MIN = 60          # a night's test (copy, suite, sound check) must start this long before the window ends
-SOUND_ONLY = 'audio-output,media-h264-sound,media-aac-sound,audio-output-repeat'
+SOUND_ONLY = 'audio-output,media-h264-sound,media-aac-sound,audio-output-repeat,about-support'
 
 USUAL_FIX = {
     'mactest': "The smoke suite failed on the real Mac, or the runner left something behind there. Do not publish. "

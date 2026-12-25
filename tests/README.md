@@ -113,7 +113,7 @@ removes the folder afterwards. Headless by default: nothing appears on screen.
 
 | Check | Passes when |
 |:--|:--|
-| startup | ready (session restored, by the browser's own clock from its process start) within `--startup-budget` seconds (default 20; a 2010 iMac on 10.10.5 measured 2.3 to 2.7 s headless) |
+| startup | ready (session restored, by the browser's own clock from its process start) within `--startup-budget` seconds (default 20; a 2010 iMac on 10.10.5 measured 2.3 to 3.9 s headless). A start still going after 10 s has the machine's load, busiest processes and disk written to `slow-start.txt`, and past the budget a thread sample to `slow-start-sample.txt` (Mac). A start over budget fails, and the browser is started once more so the second time stands beside the first |
 | version | name, version, build ID and OS are read; not a debug build; running on the test profile |
 | sandbox | sandbox compiled in, content level at least 1, and every content process is refused when it tries to open a file the main process can read (with the sandbox turned off, the same probe reads it and the check fails) |
 | sandbox-per-process | (macOS) the kernel says every child process is sandboxed and its policy refuses the user's secrets: runs `tests/sandbox/probe.py` on the Mac |
@@ -136,7 +136,7 @@ removes the folder afterwards. Headless by default: nothing appears on screen.
 | memory | memory with five busy tabs stays under `--memory-budget` MB (default 2000). Judged by the browser's own count where it is a real size; on OS X 10.10 it is not (every process reports the same figure), so by each process's own memory as `top` and Activity Monitor give it. |
 | audio-output | a page's sound output opens: a Web Audio context with no sources (digital silence) runs its clock past 0.5 s. On a Mac asleep in a dark wake the audio hardware is off ("CPU Network" only) and CoreAudio can block for minutes, so the check skips; a tab that freezes with the hardware on fails it |
 | audio-output-repeat | `--sound` only: audio-output in twelve new tabs in a row, so a stream that hangs only now and then shows |
-| about-support | the data about:support shows (Troubleshoot.snapshot()) comes back within 120 s; asked step by step (graphics info, audio backend, audio devices, then the whole snapshot), so a hang names its step. Run last |
+| about-support | the data about:support shows (Troubleshoot.snapshot()) comes back within 120 s; asked step by step (graphics info, audio backend, audio devices, then the whole snapshot), so a hang names its step. With the audio hardware off (see audio-output) only graphics info is asked and the check skips; the sound check asks for all of it. Run last |
 | clean-quit | the browser quits when asked and leaves no process behind |
 | no-crashes | no crash dump in the profile and no new macOS crash report |
 | window-shown, compositor-hardware, webgl-hardware, video-on-screen | `--windowed` only |
@@ -261,7 +261,7 @@ out of its decoy home and add it to Recent Items.
 Here, against another browser: `update/update_test.py --binary /path/to/firefox --workdir DIR --spec SPEC --json OUT`
 (`--standin` when that browser trusts other keys: the update it is offered must then be refused).
 
-- `--full-wake SECONDS` (with `--smoke-args '--sound --only audio-output,media-h264-sound,media-aac-sound,audio-output-repeat --env
+- `--full-wake SECONDS` (with `--smoke-args '--sound --only audio-output,media-h264-sound,media-aac-sound,audio-output-repeat,about-support --env
   MOZ_LOG=AudioStream:4,cubeb:4'`) is for hearing that sound can play, which a sleeping Mac cannot show: it runs only
   when the Mac is asleep and nothing has fully woken it or lit its display since its last sleep, or when it is awake and
   idle (then its audio hardware is on, and nothing below about waking applies). It declares user

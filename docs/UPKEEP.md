@@ -184,7 +184,8 @@ and unused for two hours with its display off), and leave nothing behind:
   it three times (153.1, 153.2 and 153.9; measured with this rule). It plays only digitally silent files, never changes
   the volume, and puts a Mac it woke back to sleep. Sound is checked only with the audio hardware on:
   in a dark wake ("CPU Network") it is off, CoreAudio can keep a caller waiting for a minute or more, and the headless
-  suite skips its audio-output check. OMB_MAC_SOUND=always or never overrides the rule.
+  suite skips audio-output and all of about-support that asks for audio devices; the sound check runs both.
+  OMB_MAC_SOUND=always or never overrides the rule.
 - **A failed suite, or anything left behind on the Mac, stops the release** (exit 18): FAILED.md names the records.
   Anything left behind also sets the hold below, so nothing more runs on that Mac until someone has looked.
 - **The hold.** While the file OMB_MAC_HOLD exists (its text says why), no test touches the Mac. Removing it is the

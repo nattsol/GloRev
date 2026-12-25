@@ -26,6 +26,7 @@ import json
 import signal
 import os
 import sys
+import threading
 import time
 import traceback
 import urllib.request
@@ -35,6 +36,8 @@ sys.path.insert(0, HERE)
 import checks  # noqa: E402
 from launch import LocalLauncher, SshLauncher  # noqa: E402
 from marionette import Marionette  # noqa: E402
+
+SLOW_START_S = 10  # a start is 3 to 7 s on the test Mac; one still going after this is worth evidence
 
 DEFAULT_TLS = ["https://www.mozilla.org/", "https://www.google.com/", "https://en.wikipedia.org/",
                "https://github.com/", "https://letsencrypt.org/", "https://www.apple.com/"]
@@ -191,16 +194,55 @@ def main():
               "label": args.label, "results": results}
     env = dict(e.split("=", 1) for e in args.env)
 
+    def slow_start(up):
+        """Runs beside a start: when it is still going after SLOW_START_S, write down what else the machine is doing,
+        and past the budget what the browser is doing. A slow start leaves nothing to read afterwards."""
+        if up.wait(SLOW_START_S):
+            return
+        try:
+            with open(os.path.join(out_dir, "slow-start.txt"), "a") as f:
+                f.write("# %d s after the start, the browser is not up\n%s\n" % (SLOW_START_S, launcher.machine_state()))
+            if not up.wait(max(0, args.startup_budget - SLOW_START_S)):
+                launcher.hang_sample(os.path.join(out_dir, "slow-start-sample.txt"))
+        except Exception as e:
+            print("  (slow start: no evidence kept: %s)" % str(e)[:200], flush=True)
+
     def boot():
         t0 = time.monotonic()
         launcher.start(headless=not args.windowed, env=env)
-        host, port = launcher.connect_host()
-        run.m = Marionette(host, port)
-        run.m.connect(timeout=max(120, args.startup_budget * 2), proc_alive=launcher.alive)
-        run.t_connect = round(time.monotonic() - t0, 2)
-        run.m.new_session({"pageLoadStrategy": "normal"})
-        run.m.navigate("about:blank")
-        run.t_session = round(time.monotonic() - t0, 2)
+        up = threading.Event()
+        watch = threading.Thread(target=slow_start, args=(up,), daemon=True)
+        watch.start()
+        try:
+            host, port = launcher.connect_host()
+            run.m = Marionette(host, port)
+            run.m.connect(timeout=max(120, args.startup_budget * 2), proc_alive=launcher.alive)
+            run.t_connect = round(time.monotonic() - t0, 2)
+            run.m.new_session({"pageLoadStrategy": "normal"})
+            run.m.navigate("about:blank")
+            run.t_session = round(time.monotonic() - t0, 2)
+        finally:
+            up.set()
+            watch.join(150)
+
+    def start_again(r):
+        """A start over budget is a slow build or a slow minute on the machine, and one number cannot say which. Start
+        once more on the same profile and put that time beside the first. The check stays failed. False when the
+        browser does not come back."""
+        try:
+            run.m.quit()
+            run.m.close()
+            if launcher.wait_exit(60) is None:
+                launcher.kill()
+            boot()
+            restarts.append("startup")
+            _, again, r["data"]["second_start"] = checks.check_startup(run)
+            r["detail"] += "; started again at once: " + again
+            return True
+        except Exception as e:
+            r["detail"] += "; started again at once: it did not come up: %s" % str(e)[:200]
+            run.m = None
+            return False
 
     def answering():
         try:
@@ -316,7 +358,10 @@ def main():
                 if not ok:
                     print("  %-28s %-5s %s" % (cid, status, detail), flush=True)
                     break
+        back = start_again(results[-1]) if cid == "startup" and status == "fail" and not hung else True
         print("  %-28s %-5s %s" % (cid, results[-1]["status"], results[-1]["detail"]), flush=True)
+        if not back:
+            break
 
     if restarts:
         run.facts["restarted_after"] = restarts

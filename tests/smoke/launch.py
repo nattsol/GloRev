@@ -195,6 +195,11 @@ class LocalLauncher:
         """Thread stacks of a hung browser. Off macOS there is no sampler here: None."""
         return None
 
+    def machine_state(self):
+        """What the machine is busy with right now, as text."""
+        return subprocess.run("uptime; ps -Ao pcpu,pid,comm | sort -rn | head -15", shell=True, capture_output=True,
+                              text=True, timeout=60).stdout
+
     def tree_private_mb(self):
         """Proportional set size of the browser's processes (linux), or None."""
         if not os.path.exists("/proc"):
@@ -501,6 +506,12 @@ class SshLauncher:
         with open(local_path, "w") as f:
             f.write(out)
         return local_path
+
+    def machine_state(self):
+        """What the machine is busy with right now, as text: load, the busiest processes (names only), disk, memory."""
+        busiest = "top -l 2 -s 2 -n 15 -o cpu -stats pid,command,cpu,time,state; iostat -d -w 1 -c 4; vm_stat; " \
+                  "pmset -g therm" if self.platform == "mac" else "ps -Ao pcpu,pid,comm | sort -rn | head -15"
+        return self.sh("uptime; %s; true" % busiest, timeout=60)[1]
 
     def tree_private_mb(self):
         """Sum of each process's own memory over the browser's processes, as top's MEM column (what Activity Monitor

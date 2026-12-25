@@ -504,16 +504,22 @@ step();
 """
 
 
+def audio_hardware(run):
+    """(the Mac's power capabilities or None, whether its audio hardware is off). It is off on a Mac asleep and woken in
+    the dark ("CPU Network"): CoreAudio then keeps a caller waiting, 30 seconds a question or minutes, whatever the
+    build. The checks that need it skip then; the sound check asks them again with the hardware on."""
+    caps = run.launcher.system_caps() if hasattr(run.launcher, "system_caps") else None
+    return caps, caps is not None and "Audio" not in caps
+
+
 def check_audio_output(run):
     """A page's sound output opens: a Web Audio context with no sources (digital silence, nothing to hear) must run
     its clock past 0.5 s. That needs a real output stream from the page's content process, which the muted media
     checks may never open."""
     run.m.execute("""Services.prefs.setIntPref("media.autoplay.default", 0);
                      Services.prefs.setBoolPref("media.autoplay.block-webaudio", false);""", context="chrome")
-    caps = run.launcher.system_caps() if hasattr(run.launcher, "system_caps") else None
-    if caps is not None and "Audio" not in caps:
-        # A Mac asleep, woken in the dark: its audio hardware is off. A stream opened now waits on CoreAudio, for
-        # seconds or minutes, and says nothing about the build. The sound check runs with the hardware on.
+    caps, off = audio_hardware(run)
+    if off:
         return "skip", "no audio hardware while the Mac sleeps (%s)" % caps, {"system_caps": caps}
     run.m.navigate(BLANK)
     r = run.m.execute_async(AUDIO_OUT_JS, timeout=40)
@@ -949,7 +955,7 @@ def check_video_on_screen(run):
 
 
 # about:support's data, one call at a time, so a hang names its cause. Each step is its own driver call with
-# its own time limit; the first one that does not answer is the finding.
+# its own time limit; the first one that does not answer is the finding. All but the first ask CoreAudio something.
 ABOUT_SUPPORT_STEPS = [
     ("graphics info", 60, """
 const g = Cc["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo);
@@ -982,7 +988,8 @@ Promise.resolve(Troubleshoot.snapshot()).then(s => resolve({
 
 def check_about_support(run):
     steps = []
-    for name, limit, body in ABOUT_SUPPORT_STEPS:
+    caps, off = audio_hardware(run)
+    for name, limit, body in ABOUT_SUPPORT_STEPS[:1] if off else ABOUT_SUPPORT_STEPS:
         t = time.monotonic()
         try:
             r = run.m.execute_async("const resolve = arguments[arguments.length - 1];\n" + body,
@@ -997,6 +1004,9 @@ def check_about_support(run):
             return "fail", "about:support data does not come back: stuck at %s (no answer in %d s)" % (
                 name, limit), {"steps": steps, "hung_at": name, "browser_log_tail": tail}
         steps.append({"step": name, "seconds": round(time.monotonic() - t, 1), "result": r})
+    if off:
+        return "skip", "graphics info answers; the rest asks for audio devices, and there is no audio hardware while " \
+            "the Mac sleeps (%s)" % caps, {"steps": steps, "system_caps": caps}
     snap = steps[-1]["result"] or {}
     if snap.get("error"):
         return "fail", "about:support data failed: %s" % snap["error"], {"steps": steps}
