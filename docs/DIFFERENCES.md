@@ -72,10 +72,13 @@ patch in `ours/`.
 | ours/0009-updater-helper-install-log-before-10.11.patch | When installing the update helper fails, the browser logs it with NSLog on OS X 10.9 and 10.10 and with os_log from 10.11 on | 10.9 and 10.10 have no os_log: the call would crash the browser where it should show the "download the new version" notice (UPDATES.md, section 4) |
 | ours/0010-dmg-install-no-elevated-copy.patch | A copy started from a disk image that cannot be copied into Applications shows Firefox's "install failed" dialog instead of asking for an administrator password; Mozilla's disk-image install helper is left out of the app | The elevated copy carried from Momiji calls a function Firefox has renamed (it did not compile with the updater built), and 153.9.0esr's updater no longer does that copy, so the password would be asked for nothing. Nothing starts the helper, and it needs macOS 10.12 (the static check fails 10.10 and 10.11 on it) |
 | ours/0012-video-encoder-media-frameworks.patch | CoreMedia and CoreVideo are loaded before the video encoder uses them | Without it a page that encodes video (WhatsApp Web, some video calls) crashes its tab. Momiji's fix, newer than the release compat/ comes from |
+| ours/0013-updater-system-log-before-10.11.patch | The updater writes to the system log only on macOS 10.11 and later | 10.9 and 10.10 have no os_log, and the updater called it before anything else, so it crashed at every start. The published 153.9.0esr has this fault: it offers no updates and must be replaced by hand once (UPDATES.md, section 4b) |
 
-The series carried ahead for 153.10.0esr (`patches-next/`, docs/UPKEEP.md) adds one more,
-`ours/0011-updater-xpc-before-10.12.patch`: Mozilla's new updater helper code after 153.9.0esr links to a symbol that
+The series carried ahead for 153.10.0esr (`patches-next/`, docs/UPKEEP.md) adds two more, for updater code Mozilla
+changed after 153.9.0esr. `ours/0011-updater-xpc-before-10.12.patch`: the new helper code links to a symbol that
 exists from macOS 10.12 and calls a method from 10.11, so without it the updater would not load on 10.9 to 10.11.
+`ours/0014-updater-log-file-before-10.13.patch`: the updater opens its log with a function macOS has from 10.13 on, so
+without it the updater would crash on 10.9 to 10.12.
 
 `patches/ours/brand.mozconfig` passes the names from `brand/brand.conf` to the build.
 

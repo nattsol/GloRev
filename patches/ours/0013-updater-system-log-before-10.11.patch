@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Updater: start on OS X 10.9 and 10.10, which have no os_log
+
+What: LogToOS (toolkit/mozapps/update/common/updatecommon.cpp) writes to the
+  system log only on macOS 10.11 and later, and makes its os_log object there
+  on first use instead of in a static initializer.
+Why: Built for a 10.9 target, os_log_create and os_log call _os_log_create and
+  _os_log_internal, which OS X 10.9 and 10.10 do not have. Clang weak-imports
+  them, so the updater loads and the static check only warned, and the static
+  initializer then called address 0 before main(): every start of the updater
+  crashed. The browser waits for the updater to start it again, so a copy
+  with a downloaded update would not have opened any more. Found by the first
+  update test on a real Mac (OS X 10.10.5, 2026-12-26: two crash reports of
+  org.mozilla.updater, no update.log, update.status still "pending").
+OS-Range: 10.9-10.10
+Origin: ours (2026-12-26).
+Security: Low. The messages are for debugging, before the updater's own log
+  file is open; what the updater checks and does is unchanged.
+Test: a single-file compile of updatecommon.cpp for macOS 10.9 with
+  -Wunguarded-availability shows no os_log warning (two without the patch);
+  the release tail's self-update test installs an update on OS X 10.10.
+In the series: from the first build after 153.9.0esr (build 20261202033800) on.
+---
+diff --git a/toolkit/mozapps/update/common/updatecommon.cpp b/toolkit/mozapps/update/common/updatecommon.cpp
+index fb715b7d082f0eb5664f248c988ecbf86dd7a4a9..50f1a20afe1fa681ac00f25be542b054deb76529 100644
+--- a/toolkit/mozapps/update/common/updatecommon.cpp
++++ b/toolkit/mozapps/update/common/updatecommon.cpp
+@@ -542,12 +542,6 @@ bool IsValidFullPath(NS_tchar* origFullPath) {
+   return true;
+ }
+ 
+-#if defined(XP_MACOSX)
+-// This is never deallocated by the system
+-MOZ_RUNINIT static os_log_t updaterLogger =
+-    os_log_create("org.mozilla.updater", "Updater");
+-#endif
+-
+ /**
+  * Logs a message to the system log for debugging purposes before our log
+  * file has been set up.
+@@ -557,7 +551,14 @@ MOZ_RUNINIT static os_log_t updaterLogger =
+  */
+ void LogToOS(const NS_tchar* message) {
+ #if defined(XP_MACOSX)
+-  os_log(updaterLogger, "%{public}s", message);
++  // OS X 10.9 and 10.10 have no os_log: calling it there would crash. The logger
++  // is made here and not by a static initializer, which would run before main().
++  if (__builtin_available(macOS 10.11, *)) {
++    // This is never deallocated by the system
++    static os_log_t updaterLogger =
++        os_log_create("org.mozilla.updater", "Updater");
++    os_log(updaterLogger, "%{public}s", message);
++  }
+ #endif
+ }
+ 

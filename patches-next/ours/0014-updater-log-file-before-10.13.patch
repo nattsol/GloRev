@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Updater: open its log and status files before macOS 10.13
+
+What: CreateAndOpenFile (toolkit/mozapps/update/common/updatecommon.cpp) calls
+  mkostempsat_np only on macOS 10.13 and later. Below that it makes the
+  temporary file itself: a random name, opened with O_CREAT | O_EXCL in the
+  same open directory, with the same mode (0600).
+Why: Mozilla's change to this function (esr153 after 153.9.0esr) uses
+  mkostempsat_np, macOS 10.13+ (absent from the 10.10 to 10.12 export lists).
+  Clang weak-imports it, so the updater would load and then crash as it opens
+  its log, on every macOS from 10.9 to 10.12.
+OS-Range: 10.9-10.12
+Origin: ours (2026-12-26).
+Security: Low. O_EXCL refuses an existing name, a symbolic link included, as
+  mkostempsat_np does; the rest of Mozilla's change (the file goes to the
+  folder's owner) is unchanged.
+Test: a single-file compile of updatecommon.cpp for macOS 10.9 with
+  -Wunguarded-availability shows no mkostempsat_np warning (one without the
+  patch); the release tail's self-update test installs an update on OS X
+  10.10.
+In the series: from 153.10.0esr on. Only the carried series lists it
+  (patches-next/CARRY, NEW=): the code it fixes is not in 153.9.0esr.
+---
+diff --git a/toolkit/mozapps/update/common/updatecommon.cpp b/toolkit/mozapps/update/common/updatecommon.cpp
+index e673473ab7104ff34c0242502babea20d4b4ca9a..89954b07289bd9b757732e3544742abdca1a1d3a 100644
+--- a/toolkit/mozapps/update/common/updatecommon.cpp
++++ b/toolkit/mozapps/update/common/updatecommon.cpp
+@@ -13,8 +13,11 @@
+ #endif
+ 
+ #if defined(XP_MACOSX)
++#  include <errno.h>
+ #  include <fcntl.h>
+ #  include <os/log.h>
++#  include <stdlib.h>
++#  include <string.h>
+ #  include <sys/stat.h>
+ #endif
+ 
+@@ -254,7 +257,20 @@ FILE* CreateAndOpenFile(NS_tchar* filePath, [[maybe_unused]] bool binary) {
+   }
+ 
+   NS_tchar tmpFileName[] = NS_T("temp.XXXXXX");
+-  int fd = mkostempsat_np(dirFd, tmpFileName, 0, O_CLOEXEC);
++  int fd = -1;
++  if (__builtin_available(macOS 10.13, *)) {
++    fd = mkostempsat_np(dirFd, tmpFileName, 0, O_CLOEXEC);
++  } else {
++    // The same by hand: a random name, and a file only where none has it.
++    static const char kNameChars[] = "abcdefghijklmnopqrstuvwxyz0123456789";
++    do {
++      for (size_t i = strlen("temp."); tmpFileName[i]; i++) {
++        tmpFileName[i] = kNameChars[arc4random_uniform(sizeof(kNameChars) - 1)];
++      }
++      fd = openat(dirFd, tmpFileName, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
++                  0600);
++    } while (fd == -1 && errno == EEXIST);
++  }
+   if (fd == -1) {
+     LogToOS(NS_T("Failed to open tmp"));
+     close(dirFd);
