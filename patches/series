@@ -33,6 +33,7 @@ ours/0009-updater-helper-install-log-before-10.11.patch
 ours/0010-dmg-install-no-elevated-copy.patch
 ours/0012-video-encoder-media-frameworks.patch
 ours/0013-updater-system-log-before-10.11.patch
+ours/0015-video-color-constants-before-10.14.patch
 hardening/sandbox-01-policies-old-macos.patch
 hardening/sandbox-02-off-before-10.9.patch
 hardening/sandbox-03-audio-remoting-wakeup-before-10.13.patch

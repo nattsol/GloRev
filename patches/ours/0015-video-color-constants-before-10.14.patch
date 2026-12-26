@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omb patch series <noreply@omb.invalid>
+Date: Sat, 26 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Video: color constants that old macOS lacks are not read there
+
+What: MacIOSurface, AppleVTDecoder and AppleVTEncoder read the BT.2020,
+  Display P3 and BT.709 color constants only from macOS 10.11 on, the two HDR
+  metadata keys only from 10.13 on and the linear transfer function only from
+  10.14 on. Below that the surface goes without that label (our compositor
+  converts the color itself), and an encoder asked for linear says it is not
+  supported.
+Why: CoreVideo and CoreGraphics export these constants from those versions on.
+  Clang weak-imports them, so on older systems their address is 0 and reading
+  one crashes: a BT.2020 (HDR) video on OS X 10.10, or a video with HDR
+  metadata on 10.10 to 10.12, would take its tab down. Found by listing every
+  weak import OS X 10.10 lacks and reading each use (2026-12-26); no crash was
+  reported.
+OS-Range: 10.9-10.13
+Origin: ours (2026-12-26).
+Security: Low. A crash is gone; no new input is parsed.
+Test: tests/static/check_app.py --weak-reviewed passes with these constants
+  listed as guarded; a BT.2020 video plays on OS X 10.10 without its tab
+  crashing.
+In the series: from the first build after 153.9.0esr (build 20261202033800) on.
+---
+diff --git a/dom/media/platforms/apple/AppleVTDecoder.cpp b/dom/media/platforms/apple/AppleVTDecoder.cpp
+index de5714424322ba5f562260fa75d22affa887fd1d..ccee444b6474315633c3684aa1b26374946ef0dd 100644
+--- a/dom/media/platforms/apple/AppleVTDecoder.cpp
++++ b/dom/media/platforms/apple/AppleVTDecoder.cpp
+@@ -518,9 +518,11 @@ void AppleVTDecoder::OutputFrame(CVPixelBufferRef aImage,
+                             kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                             kCVAttachmentMode_ShouldPropagate);
+     } else if (mColorSpace == gfx::YUVColorSpace::BT2020) {
+-      CVBufferSetAttachment(aImage, kCVImageBufferYCbCrMatrixKey,
+-                            kCVImageBufferYCbCrMatrix_ITU_R_2020,
+-                            kCVAttachmentMode_ShouldPropagate);
++      if (__builtin_available(macOS 10.11, *)) {
++        CVBufferSetAttachment(aImage, kCVImageBufferYCbCrMatrixKey,
++                              kCVImageBufferYCbCrMatrix_ITU_R_2020,
++                              kCVAttachmentMode_ShouldPropagate);
++      }
+     }
+ 
+     if (mColorPrimaries == gfx::ColorSpace2::BT709) {
+@@ -528,9 +530,11 @@ void AppleVTDecoder::OutputFrame(CVPixelBufferRef aImage,
+                             kCVImageBufferColorPrimaries_ITU_R_709_2,
+                             kCVAttachmentMode_ShouldPropagate);
+     } else if (mColorPrimaries == gfx::ColorSpace2::BT2020) {
+-      CVBufferSetAttachment(aImage, kCVImageBufferColorPrimariesKey,
+-                            kCVImageBufferColorPrimaries_ITU_R_2020,
+-                            kCVAttachmentMode_ShouldPropagate);
++      if (__builtin_available(macOS 10.11, *)) {
++        CVBufferSetAttachment(aImage, kCVImageBufferColorPrimariesKey,
++                              kCVImageBufferColorPrimaries_ITU_R_2020,
++                              kCVAttachmentMode_ShouldPropagate);
++      }
+     }
+ 
+     // Transfer function is applied independently from the colorSpace.
+@@ -545,9 +549,11 @@ void AppleVTDecoder::OutputFrame(CVPixelBufferRef aImage,
+         AutoCFTypeRef<CFDataRef> data(
+             CFDataCreate(kCFAllocatorDefault, buf.Elements(), buf.Length()));
+         if (data) {
+-          CVBufferSetAttachment(aImage,
+-                                kCVImageBufferMasteringDisplayColorVolumeKey,
+-                                data, kCVAttachmentMode_ShouldPropagate);
++          if (__builtin_available(macOS 10.13, *)) {
++            CVBufferSetAttachment(aImage,
++                                  kCVImageBufferMasteringDisplayColorVolumeKey,
++                                  data, kCVAttachmentMode_ShouldPropagate);
++          }
+         }
+       }
+     }
+@@ -558,8 +564,11 @@ void AppleVTDecoder::OutputFrame(CVPixelBufferRef aImage,
+         AutoCFTypeRef<CFDataRef> data(
+             CFDataCreate(kCFAllocatorDefault, buf.Elements(), buf.Length()));
+         if (data) {
+-          CVBufferSetAttachment(aImage, kCVImageBufferContentLightLevelInfoKey,
+-                                data, kCVAttachmentMode_ShouldPropagate);
++          if (__builtin_available(macOS 10.13, *)) {
++            CVBufferSetAttachment(aImage,
++                                  kCVImageBufferContentLightLevelInfoKey, data,
++                                  kCVAttachmentMode_ShouldPropagate);
++          }
+         }
+       }
+     }
+diff --git a/dom/media/platforms/apple/AppleVTEncoder.cpp b/dom/media/platforms/apple/AppleVTEncoder.cpp
+index 0437a756226c6c608df6121bc393051dacb6a377..1f6adc2387f07d22b053248790fe09a62f6b16b8 100644
+--- a/dom/media/platforms/apple/AppleVTEncoder.cpp
++++ b/dom/media/platforms/apple/AppleVTEncoder.cpp
+@@ -224,7 +224,10 @@ static Maybe<CFStringRef> MapTransferFunction(
+     case gfx::TransferFunction::HLG:
+       return Some(AppleCVLinker::TransferFunction_ITU_R_2100_HLG);
+     case gfx::TransferFunction::LINEAR:
+-      return Some(kCVImageBufferTransferFunction_Linear);
++      if (__builtin_available(macOS 10.14, *)) {
++        return Some(kCVImageBufferTransferFunction_Linear);
++      }
++      return Nothing();
+   }
+ 
+   MOZ_ASSERT_UNREACHABLE("Unsupported transfer function");
+diff --git a/gfx/2d/MacIOSurface.cpp b/gfx/2d/MacIOSurface.cpp
+index b2cc14c9573dc7b21ef8a2f5bb7412cdfaca1822..3c3bdb6eec2ee0d484e629c883467e62b5adf957 100644
+--- a/gfx/2d/MacIOSurface.cpp
++++ b/gfx/2d/MacIOSurface.cpp
+@@ -151,7 +151,7 @@ static void SetIOSurfaceCommonProperties(
+                       kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+     IOSurfaceSetValue(surfaceRef.get(), CFSTR("IOSurfaceColorPrimaries"),
+                       kCVImageBufferColorPrimaries_ITU_R_709_2);
+-  } else {
++  } else if (__builtin_available(macOS 10.11, *)) {
+     IOSurfaceSetValue(surfaceRef.get(), CFSTR("IOSurfaceYCbCrMatrix"),
+                       kCVImageBufferYCbCrMatrix_ITU_R_2020);
+     IOSurfaceSetValue(surfaceRef.get(), CFSTR("IOSurfaceColorPrimaries"),
+@@ -758,14 +758,20 @@ void MacIOSurface::SetColorSpace(const mozilla::gfx::ColorSpace2 cs) const {
+       str = Some(kCGColorSpaceSRGB);
+       break;
+     case gfx::ColorSpace2::DISPLAY_P3:
+-      str = Some(kCGColorSpaceDisplayP3);
++      if (__builtin_available(macOS 10.11.2, *)) {
++        str = Some(kCGColorSpaceDisplayP3);
++      }
+       break;
+     case gfx::ColorSpace2::BT601_525:  // Doesn't really have a better option.
+     case gfx::ColorSpace2::BT709:
+-      str = Some(kCGColorSpaceITUR_709);
++      if (__builtin_available(macOS 10.11, *)) {
++        str = Some(kCGColorSpaceITUR_709);
++      }
+       break;
+     case gfx::ColorSpace2::BT2020:
+-      str = Some(kCGColorSpaceITUR_2020);
++      if (__builtin_available(macOS 10.11, *)) {
++        str = Some(kCGColorSpaceITUR_2020);
++      }
+       break;
+   }
+   if (str) {
